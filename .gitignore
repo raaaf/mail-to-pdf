@@ -7,3 +7,8 @@ DerivedData/
 
 # macOS
 .DS_Store
+
+# Full-audit run state (local infrastructure)
+.claude/audits/full-audit-state.md
+.claude/audits/full-audit-batches/
+.claude/audits/no-test-runner-streak
