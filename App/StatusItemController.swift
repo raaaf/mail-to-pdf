@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import UserNotifications
 
 /// Owns the menubar status item, which is itself a drop target for Mail messages and `.eml`
 /// files (reusing `DropTargetView` exactly as the old in-window overlay did), plus the popover
@@ -10,16 +11,20 @@ final class StatusItemController {
     private static let idleSymbol = "envelope.arrow.triangle.branch"
 
     private let model = ConvertModel()
+    private let notifier = Notifier()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
     private var statusIconResetTask: Task<Void, Never>?
     private var dropShelf: DropShelfController?
     private var settingsWindow: NSWindow?
+    private var lastAnnouncement: String?
 
     init() {
+        UNUserNotificationCenter.current().delegate = notifier
         configureButton()
         configurePopover()
-        model.onStateChange { [weak self] in self?.handleStateChange() }
+        model.onStateChange { [weak self] in self?.announceState() }
+        model.onOutcome = { [weak self] outcome in self?.handleOutcome(outcome) }
         dropShelf = DropShelfController(model: model)
     }
 
@@ -96,7 +101,7 @@ final class StatusItemController {
     @objc private func openSettings() {
         if settingsWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 300, height: 260),
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 560),
                 styleMask: [.titled, .closable],
                 backing: .buffered, defer: false
             )
@@ -117,7 +122,11 @@ final class StatusItemController {
     private func configurePopover() {
         popover.behavior = .transient
         popover.contentSize = NSSize(width: 360, height: 420)
-        popover.contentViewController = NSHostingController(rootView: ContentView(model: model))
+        popover.contentViewController = NSHostingController(rootView: ContentView(
+            model: model,
+            onOpenSettings: { [weak self] in self?.openSettings() },
+            onQuit: { [weak self] in self?.quit() }
+        ))
     }
 
     private func togglePopover() {
@@ -136,12 +145,40 @@ final class StatusItemController {
 
     // MARK: - Status icon feedback
 
-    private func handleStateChange() {
-        switch model.state {
-        case .done: showTemporaryIcon("checkmark.circle", description: "MailToPDF – Gespeichert")
-        case .failed: showTemporaryIcon("xmark.circle", description: "MailToPDF – Fehlgeschlagen")
-        default: break
+    private func handleOutcome(_ outcome: ConvertModel.Outcome) {
+        switch outcome {
+        case .saved(let url, let problem):
+            notifier.notifySaved(url: url)
+            if problem == nil {
+                showTemporaryIcon("checkmark.circle", description: "MailToPDF – Gespeichert")
+            } else {
+                showTemporaryIcon("xmark.circle", description: "MailToPDF – Fehlgeschlagen")
+                showPopover()
+            }
+        case .failed(let message):
+            showTemporaryIcon("xmark.circle", description: "MailToPDF – Fehlgeschlagen")
+            notifier.notifyFailed(message: message)
+            showPopover()
         }
+    }
+
+    /// Single source of VoiceOver announcements for state changes. Deduplicated, since the converting
+    /// state changes its payload (file name, subject) while the announcement stays the same.
+    private func announceState() {
+        let text: String? = switch model.state {
+        case .converting: "Verarbeitung läuft"
+        case .done(let name): "Gespeichert: \(name)"
+        case .failed(let message): message
+        case .cancelled: "Abgebrochen"
+        case .idle, .saving: nil
+        }
+        guard text != lastAnnouncement else { return }
+        lastAnnouncement = text
+        guard let text, let button = statusItem.button else { return }
+        NSAccessibility.post(
+            element: button,
+            notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     /// Swaps to `symbolName` for ~2s, then back to the idle envelope icon.

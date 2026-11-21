@@ -2,16 +2,24 @@ name: MailToPDF
 options:
   bundleIdPrefix: de.rafaelalex
   deploymentTarget:
-    macOS: "15.0"
+    macOS: "26.0"
   createIntermediateGroups: true
+
+packages:
+  DesignKit:
+    url: git@github.com:raaaf/design-kit.git
+    exactVersion: 0.19.0
 
 targets:
   MailToPDF:
     type: application
     platform: macOS
-    deploymentTarget: "15.0"
+    deploymentTarget: "26.0"
     sources:
       - path: App
+    dependencies:
+      - package: DesignKit
+        product: DesignKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.rafaelalex.MailToPDF
@@ -32,7 +40,7 @@ targets:
   MailToPDFTests:
     type: bundle.unit-test
     platform: macOS
-    deploymentTarget: "15.0"
+    deploymentTarget: "26.0"
     sources:
       - path: AppTests
       - path: Tests/Fixtures

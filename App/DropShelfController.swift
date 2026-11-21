@@ -1,44 +1,121 @@
 import AppKit
+import DesignKit
+import DesignTokens
 import Observation
 import QuartzCore
 import SwiftUI
 
-/// Drives the shelf's highlight state from `DropTargetView`'s plain closure callback.
+/// Drives the drop zone's highlight state from `DropTargetView`'s plain closure callback.
 @Observable
 private final class ShelfHighlightModel {
     var isTargeted = false
 }
 
-/// The shelf's content: mirrors ContentView's state-driven drop zone (idle prompt, converting
-/// progress, page preview, done/cancelled/failed result) at a smaller size, so a drop on the
-/// shelf shows its own live feedback instead of vanishing until the save panel appears. Tapping
-/// a failed card dismisses it back to idle.
+/// Pure geometry for the fixed drop zone: grown out of the notch on notch screens, a pill just
+/// below the menu bar elsewhere.
+enum NotchGeometry {
+    static let cornerRadius: CGFloat = 20
+
+    static func hasNotch(_ screen: NSScreen) -> Bool {
+        screen.safeAreaInsets.top > 0
+            && screen.auxiliaryTopLeftArea != nil
+            && screen.auxiliaryTopRightArea != nil
+    }
+
+    /// Height of the notch (zero on screens without one).
+    static func notchHeight(_ screen: NSScreen) -> CGFloat {
+        hasNotch(screen) ? screen.safeAreaInsets.top : 0
+    }
+
+    /// The gap between the two auxiliary top areas. Derived from their widths so it does not
+    /// depend on which coordinate space those rects are reported in.
+    private static func notchRect(_ screen: NSScreen) -> NSRect? {
+        guard hasNotch(screen),
+              let left = screen.auxiliaryTopLeftArea,
+              let right = screen.auxiliaryTopRightArea else { return nil }
+        let height = screen.safeAreaInsets.top
+        let width = screen.frame.width - left.width - right.width
+        return NSRect(x: screen.frame.minX + left.width, y: screen.frame.maxY - height, width: width, height: height)
+    }
+
+    static func frame(for screen: NSScreen, expanded: Bool) -> NSRect {
+        if let notch = notchRect(screen) {
+            guard expanded else { return notch }
+            let size = NSSize(width: max(notch.width + 120, 320), height: notch.height + 110)
+            return NSRect(x: notch.midX - size.width / 2, y: screen.frame.maxY - size.height,
+                          width: size.width, height: size.height)
+        }
+        let size = NSSize(width: 300, height: expanded ? 96 : 0)
+        return NSRect(x: screen.frame.midX - size.width / 2, y: screen.visibleFrame.maxY - 6 - size.height,
+                      width: size.width, height: size.height)
+    }
+}
+
+/// Outline open at the top (down the left side, around both bottom corners, up the right side),
+/// so the notch drop zone does not draw a line along the screen edge. Inset by 1 so a 2 pt stroke
+/// is not clipped.
+private struct OpenTopOutline: Shape {
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: 1, dy: 1)
+        var path = Path()
+        path.move(to: CGPoint(x: r.minX, y: r.minY))
+        path.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.maxX, y: r.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.maxX, y: r.minY), radius: radius)
+        path.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        return path
+    }
+}
+
+/// The drop zone's content: idle prompt or converting progress. Every other state hides the
+/// panel; results and errors are shown by the status item and the popover.
 private struct ShelfContentView: View {
     let model: ConvertModel
     let highlight: ShelfHighlightModel
+    let isNotch: Bool
+    let topInset: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.self) private var environment
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(.ultraThinMaterial)
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(borderColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+            background
             content
-                .padding(16)
+                .padding(.horizontal, DKSpacing.block)
+                .padding(.top, topInset + DKSpacing.item)
+                .padding(.bottom, DKSpacing.dense)
                 .multilineTextAlignment(.center)
-                .animation(reduceMotion ? nil : .spring(duration: 0.35), value: model.state)
         }
-        .frame(width: DropShelfController.shelfSize.width, height: DropShelfController.shelfSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The notch is black, so its content always renders in the dark scheme.
+        .environment(\.colorScheme, isNotch ? .dark : systemScheme)
         .contentShape(Rectangle())
-        .onTapGesture { model.dismissFailure() }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: highlight.isTargeted)
+        .dkAnimation(.content, value: highlight.isTargeted)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Ablage für E-Mails")
     }
 
-    private var borderColor: Color {
-        if highlight.isTargeted { return .accentColor }
-        if case .failed = model.state { return .red.opacity(0.6) }
-        return .secondary.opacity(0.5)
+    private var ringColor: Color {
+        highlight.isTargeted ? DesignTokens.Palette.accent : DesignTokens.Palette.borderControl
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        if isNotch {
+            let shape = UnevenRoundedRectangle(bottomLeadingRadius: NotchGeometry.cornerRadius,
+                                               bottomTrailingRadius: NotchGeometry.cornerRadius)
+            shape.fill(.black)
+            if highlight.isTargeted {
+                OpenTopOutline(radius: NotchGeometry.cornerRadius)
+                    .stroke(DesignTokens.Palette.accent, lineWidth: 2)
+            }
+        } else {
+            let shape = RoundedRectangle(cornerRadius: NotchGeometry.cornerRadius, style: .continuous)
+            shape.fill(DesignTokens.Palette.surfaceElevated)
+            shape.strokeBorder(ringColor, lineWidth: 2)
+        }
     }
 
     @ViewBuilder
@@ -50,119 +127,63 @@ private struct ShelfContentView: View {
         case .converting(let name):
             convertingContent(name: name)
                 .transition(reduceMotion ? .identity : .opacity)
-        case .saving(let preview, let pages):
-            previewContent(image: preview, pages: pages)
-                .transition(ConvertModel.previewTransition(reduceMotion: reduceMotion))
-        case .done(let name):
-            if let display = model.state.display {
-                resultContent(systemName: display.symbol, color: display.color, title: display.title, detail: name, bounce: true)
-                    .transition(reduceMotion ? .identity : .opacity)
-            }
-        case .cancelled:
-            if let display = model.state.display {
-                resultContent(systemName: display.symbol, color: display.color, title: display.title, detail: nil, bounce: false)
-                    .transition(reduceMotion ? .identity : .opacity)
-            }
-        case .failed(let message):
-            if let display = model.state.display {
-                resultContent(systemName: display.symbol, color: display.color, title: display.title, detail: message,
-                              hint: "Klicken zum Schließen", bounce: false)
-                    .transition(reduceMotion ? .identity : .opacity)
-            }
+        default:
+            // A drag during the 3 s done/cancelled window still gets the drop prompt, not a blank panel.
+            idleContent
+                .transition(reduceMotion ? .identity : .opacity)
         }
+    }
+
+    private var idleTone: DKTextTone {
+        highlight.isTargeted ? .custom(DesignTokens.Palette.accentTextOnDark) : .primary
     }
 
     private var idleContent: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DKSpacing.text) {
             Image(systemName: "envelope.arrow.triangle.branch")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(highlight.isTargeted ? Color.accentColor : Color.secondary)
-            Text("Hierher ziehen")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .font(DKTypography.display.font(size: Self.iconSize, in: environment))
+                .foregroundStyle(idleTone.color)
+            Text("Hier ablegen")
+                .dk(.small, strong: true, tone: idleTone)
         }
     }
 
+    private static let iconSize: CGFloat = 26
+
     private func convertingContent(name: String) -> some View {
-        VStack(spacing: 8) {
-            if let display = model.state.display {
-                Image(systemName: display.symbol)
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(display.color)
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-                Text(display.title)
-                    .font(.caption.weight(.medium))
+        VStack(spacing: DKSpacing.text) {
+            HStack(spacing: DKSpacing.text) {
+                ProgressView().progressViewStyle(.dk)
+                if let display = model.state.display {
+                    Text(display.title)
+                        .dk(.small, strong: true, tone: .primary)
+                }
             }
             Text(name)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .dk(.micro, tone: .secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            ProgressView().controlSize(.small)
             // Mouse-only affordance: the panel is `.nonactivatingPanel`, so it never has key
             // status for `.keyboardShortcut(.cancelAction)` to reach.
             Button("Abbrechen") { model.cancel() }
+                .buttonStyle(.dkSecondary)
                 .controlSize(.small)
-        }
-    }
-
-    private func previewContent(image: NSImage, pages: Int) -> some View {
-        VStack(spacing: 6) {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(maxHeight: 190)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
-            Text(ConvertModel.pageCountLabel(pages))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func resultContent(systemName: String, color: Color, title: String, detail: String?,
-                                hint: String? = nil, bounce: Bool) -> some View {
-        VStack(spacing: 6) {
-            Group {
-                if bounce && !reduceMotion {
-                    Image(systemName: systemName).symbolEffect(.bounce, options: .nonRepeating, value: model.state)
-                } else {
-                    Image(systemName: systemName)
-                }
-            }
-            .font(.system(size: 28, weight: .light))
-            .foregroundStyle(color)
-            Text(title)
-                .font(.caption.weight(.medium))
-            if let detail {
-                Text(detail)
-                    .font(.caption2)
-                    .foregroundStyle(color == .red ? .red : .secondary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-            }
-            if let hint {
-                Text(hint)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
         }
     }
 }
 
-/// A small floating drop target that fades in just below the mouse cursor when the user starts
-/// dragging a Mail message or `.eml` file anywhere in the system, so they don't have to aim for
-/// the menubar icon (or hover the very top edge, which risks triggering Mission Control). Detects
+/// A drop zone at a fixed place that appears when the user starts dragging a Mail message or
+/// `.eml` file anywhere in the system, so they don't have to aim for the menubar icon: grown out
+/// of the notch at the top center of the screen under the cursor, or a pill at the same spot just
+/// below the menu bar on screens without a notch. It does not follow the cursor. Detects
 /// relevant drags by polling the system drag pasteboard from global mouse-drag monitors, the same
 /// technique used by menubar utilities that don't want to register as a full drag destination
-/// everywhere; this needs no Accessibility permission. Once something is dropped on it, the shelf
-/// stays up and shows the same converting/done/failed feedback as the popover, then fades out the
-/// moment the state moves to `.saving`, since the centered save dialog that appears right after
-/// takes over as the visible surface.
+/// everywhere; this needs no Accessibility permission. It only shows the idle prompt and the
+/// converting progress; the moment the model leaves those states (saving, done, cancelled,
+/// failed) it hides, and the status item and popover show the result.
 @MainActor
 final class DropShelfController {
-    static let shelfSize = NSSize(width: 240, height: 300)
-    private static let fadeDuration: TimeInterval = 0.15
+    private static let fadeDuration: TimeInterval = 0.25
     private static let hideDelay: Double = 0.25
 
     private let model: ConvertModel
@@ -173,6 +194,8 @@ final class DropShelfController {
     /// `DropTargetView` only weakly; if `hideShelf` tore down the panel/view hierarchy in between,
     /// that weak reference would go nil mid-flight and silently drop the converted mail.
     private lazy var panel: NSPanel = makePanel()
+    /// The screen the panel was last shown on, so the hide animation shrinks back into the same notch.
+    private var shelfScreen: NSScreen?
 
     // Plain opaque monitor tokens (never touched concurrently: only assigned on the main actor in
     // `installMonitors`, only read in the nonisolated `deinit`), so `nonisolated(unsafe)` is safe
@@ -182,6 +205,9 @@ final class DropShelfController {
     private nonisolated(unsafe) var localUpMonitor: Any?
     private var lastSeenChangeCount = -1
     private var hideTask: Task<Void, Never>?
+    /// True from the first relevant drag sample until the mouse button goes up; keeps a pending
+    /// idle-hide from hiding the drop zone in the middle of a drag.
+    private var dragActive = false
     /// Allocated once and reused for every `.leftMouseDragged` sample instead of standing up a
     /// fresh `NSPasteboard` per event, which fires continuously for the duration of a drag.
     private let dragPasteboard = NSPasteboard(name: .drag)
@@ -207,17 +233,19 @@ final class DropShelfController {
     // MARK: - Drag detection
 
     /// Only a global monitor for drag movement: a drag started inside our own popover doesn't
-    /// need the shelf, and simply not monitoring local drags is the simplest way to ignore it.
-    /// Mouse-up is monitored both locally and globally, so the shelf always gets a hide check
+    /// need the drop zone, and simply not monitoring local drags is the simplest way to ignore it.
+    /// Mouse-up is monitored both locally and globally, so the drop zone always gets a hide check
     /// whether the drop lands inside our own app or elsewhere.
     private func installMonitors() {
         globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
             self?.handleDragged(event)
         }
         globalUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
+            self?.dragActive = false
             self?.scheduleHide()
         }
         localUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
+            self?.dragActive = false
             self?.scheduleHide()
             return event
         }
@@ -228,6 +256,9 @@ final class DropShelfController {
         guard changeCount != lastSeenChangeCount else { return }
         lastSeenChangeCount = changeCount
         guard isRelevantDrag(dragPasteboard) else { return }
+        dragActive = true
+        // A new drag supersedes a failure that is still showing.
+        if case .failed = model.state { model.dismissFailure() }
         hideTask?.cancel()
         hideTask = nil
         showShelf()
@@ -242,7 +273,7 @@ final class DropShelfController {
         if pasteboard.types?.contains(DropTargetView.mailMessageTransferType) == true {
             return true
         }
-        if pasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil) {
+        if DropTargetView.hasEmailFilePromise(pasteboard) {
             return true
         }
         guard pasteboard.types?.contains(.fileURL) == true else { return false }
@@ -253,60 +284,82 @@ final class DropShelfController {
     }
 
     /// Hides after a short delay, but only if the model is idle by then: a drag that ended without
-    /// dropping on the shelf leaves the model idle, so this fires; a drop that's still being
-    /// processed (converting/saving/done/failed) is left alone. The same delayed re-check is
-    /// reused by `handleModelStateChange` once processing finishes and the model returns to idle on
-    /// its own, so there is exactly one hide-scheduling implementation for both triggers.
-    private func scheduleHide() {
+    /// dropping on the drop zone leaves the model idle, so this fires; a drop that's still being
+    /// processed (converting) is left alone. The same delayed re-check is reused by
+    /// `handleModelStateChange` when the model returns to idle on its own, so there is exactly one
+    /// hide-scheduling implementation for both triggers.
+    private func scheduleHide(after delay: Double = DropShelfController.hideDelay) {
         hideTask?.cancel()
         hideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.hideDelay))
-            guard !Task.isCancelled, let self, self.model.state == .idle else { return }
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, !self.dragActive else { return }
+            guard self.model.state == .idle else { return }
             self.hideShelf(animated: true)
         }
     }
 
-    /// When the model settles back to idle (either the auto-reset after done/cancelled, or a tap
-    /// dismissing a failed card) while the shelf is visible, this schedules the same delayed hide
-    /// as a mouse-up with nothing dropped.
+    /// The drop zone only shows idle and converting. Any other state hides it; results and errors
+    /// are the status item's and the popover's job, so a failure is never displayed twice.
     private func handleModelStateChange() {
         guard fadeState != .hidden else { return }
-        if case .saving = model.state {
-            // The centered save dialog presents right after this state is set and takes over as
-            // the visible surface, so the shelf's own preview card would just be redundant.
-            // Must complete synchronously (not the animated/Task-spawning path): `presentSavePanel`
-            // calls `runModal()` right after, which blocks the MainActor, so any hide work still
-            // queued as a separate Task would never run until the save panel closes.
-            hideShelf(animated: false)
-        } else if model.state == .idle {
+        switch model.state {
+        case .idle:
             scheduleHide()
+        case .converting:
+            break
+        case .saving:
+            // Must complete synchronously (not the animated/Task-spawning path): `presentSavePanel`
+            // calls `runModal()` right after this state is set, which blocks the MainActor, so any
+            // hide work still queued as a separate Task would never run until the save panel closes.
+            hideShelf(animated: false)
+        default:
+            hideShelf(animated: true)
         }
     }
 
-    // MARK: - Shelf panel
+    // MARK: - Drop zone panel
 
-    /// Reuses the existing panel, just repositioning and fading it in. Guards against a redundant
+    /// Picks the screen under the cursor at show time.
+    private func targetScreen() -> NSScreen? {
+        let mouseLocation = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main
+    }
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// Reuses the existing panel, just re-framing and fading it in. Guards against a redundant
     /// double-show via `fadeState` rather than `panel.isVisible`: the panel stays `isVisible` for
-    /// the whole ~150ms fade-out started by `hideShelf`, so a relevant drag arriving in that
+    /// the whole fade-out started by `hideShelf`, so a relevant drag arriving in that
     /// window would otherwise be swallowed here, then still get hidden out from under it once the
     /// in-flight fade-out's `orderOut` finally runs. Cancelling that fade task before it can reach
     /// its `orderOut` closes both holes.
     private func showShelf() {
         guard fadeState == .hidden || fadeState == .hiding else { return }
+        guard let screen = targetScreen() else { return }
         let wasHiding = fadeState == .hiding
         fadeTask?.cancel()
         fadeTask = nil
         fadeState = .showing
-        position(panel)
-        // Only reset to fully transparent when starting from genuinely hidden; a cancelled
-        // fade-out is already partway visible, and snapping it back to 0 first would flash.
+        shelfScreen = screen
+        let isNotch = NotchGeometry.hasNotch(screen)
+        // Rebuild the content for the (possibly different) screen; the hosting view, and the
+        // drop view inside it, stay the same objects.
+        hostingView.rootView = makeContent(for: screen)
+        panel.hasShadow = !isNotch
+        let expandedFrame = NotchGeometry.frame(for: screen, expanded: true)
+        let growsFromNotch = isNotch && !reduceMotion
+        // Only reset to the start state when starting from genuinely hidden; a cancelled
+        // fade-out is already partway visible, and snapping it back first would flash.
         if !wasHiding {
             panel.alphaValue = 0
+            panel.setFrame(growsFromNotch ? NotchGeometry.frame(for: screen, expanded: false) : expandedFrame, display: false)
         }
         panel.orderFrontRegardless()
         fadeTask = Task { [weak self] in
             guard let self else { return }
-            await self.animateAlpha(of: self.panel, to: 1)
+            await self.animate(frame: growsFromNotch ? expandedFrame : nil, alpha: 1)
             guard !Task.isCancelled else { return }
             self.fadeState = .visible
         }
@@ -326,49 +379,69 @@ final class DropShelfController {
             return
         }
         fadeState = .hiding
+        var collapsedFrame: NSRect?
+        if let screen = shelfScreen, NotchGeometry.hasNotch(screen), !reduceMotion {
+            collapsedFrame = NotchGeometry.frame(for: screen, expanded: false)
+        }
         fadeTask = Task { [weak self] in
             guard let self else { return }
-            await self.animateAlpha(of: self.panel, to: 0)
+            await self.animate(frame: collapsedFrame, alpha: 0)
             // If `showShelf` cancelled this in the meantime, it has already taken over the
-            // panel (repositioned, re-shown, fading back in); ordering it out here would hide
-            // the shelf out from under that new, still-active drag.
+            // panel (re-framed, re-shown, fading back in); ordering it out here would hide
+            // the drop zone out from under that new, still-active drag.
             guard !Task.isCancelled else { return }
             self.fadeState = .hidden
             self.panel.orderOut(nil)
         }
     }
 
-    /// Fades `panel` to `value`, awaiting the animation's completion via the `async` overload of
-    /// `runAnimationGroup`. Deliberately not the `completionHandler:` overload: that parameter is
-    /// typed `@Sendable`, so its closure cannot capture an AppKit object like `panel`.
-    private func animateAlpha(of panel: NSPanel, to value: CGFloat) async {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            panel.alphaValue = value
+    /// Fades the panel to `alpha` and, when `frame` is given, animates the frame along with it,
+    /// awaiting completion via the `async` overload of `runAnimationGroup`. Deliberately not the
+    /// `completionHandler:` overload: that parameter is typed `@Sendable`, so its closure cannot
+    /// capture an AppKit object like `panel`. Reduce Motion (or no `frame`) means fade only.
+    private func animate(frame: NSRect?, alpha: CGFloat) async {
+        let panel = self.panel
+        guard !reduceMotion else {
+            panel.alphaValue = alpha
             return
         }
         await NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.fadeDuration
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().alphaValue = value
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = alpha
+            if let frame {
+                panel.animator().setFrame(frame, display: true)
+            }
         }
     }
 
+    private lazy var hostingView = NSHostingView(rootView: makeContent(for: NSScreen.main))
+
+    private func makeContent(for screen: NSScreen?) -> ShelfContentView {
+        let isNotch = screen.map(NotchGeometry.hasNotch) ?? false
+        return ShelfContentView(model: model, highlight: highlight, isNotch: isNotch,
+                                topInset: screen.map(NotchGeometry.notchHeight) ?? 0)
+    }
+
     private func makePanel() -> NSPanel {
+        let initialSize = NSSize(width: 300, height: 96)
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: Self.shelfSize),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        // One level above the status bar so it can overlap the notch / menu-bar region.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
 
-        let hostingView = NSHostingView(rootView: ShelfContentView(model: model, highlight: highlight))
-        hostingView.frame = NSRect(origin: .zero, size: Self.shelfSize)
+        hostingView.frame = NSRect(origin: .zero, size: initialSize)
+        hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
 
+        // Covers the whole panel (autoresizing), including the expanded frame.
         let dropView = DropTargetView(frame: hostingView.bounds)
         dropView.autoresizingMask = [.width, .height]
         dropView.onTargeted = { [weak self] targeted in
@@ -378,14 +451,14 @@ final class DropShelfController {
             // Cancel any pending hide immediately, synchronously with the drop: the AppleScript
             // Mail import can take 0.5-2s before `onFiles` fires, and the mouse-up-triggered
             // `scheduleHide` would otherwise see `.idle` at its +0.25s fire time and hide the
-            // shelf out from under the import. `beginReceiving` flips state to `.converting`
+            // drop zone out from under the import. `beginReceiving` flips state to `.converting`
             // right away, so that fire-time idle check fails too, belt and suspenders.
             self?.hideTask?.cancel()
             self?.model.beginReceiving()
         }
         dropView.onFiles = { [weak self] urls in
-            // Deliberately does not hide: the card now shows converting/saving/done feedback in
-            // place, and the shelf hides itself once the model settles back to idle.
+            // Deliberately does not hide: the drop zone shows the converting progress in place,
+            // and hides itself once the model leaves idle/converting.
             NSApp.activate(ignoringOtherApps: true)
             self?.model.handle(urls)
         }
@@ -395,24 +468,5 @@ final class DropShelfController {
         hostingView.addSubview(dropView)
 
         return panel
-    }
-
-    /// Positions the panel just below the mouse cursor at the moment a relevant drag is detected.
-    /// Called once per show, not on every mouse move: a target that keeps tracking the cursor
-    /// would run away from it as the user tries to drop onto it. Clamped fully inside the visible
-    /// frame of whichever screen currently has the mouse, so it never hangs off-screen (or under
-    /// the Dock/menu bar) when the drag starts near an edge.
-    private func position(_ panel: NSPanel) {
-        let mouseLocation = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main else { return }
-        let margin: CGFloat = 8
-        let visibleFrame = screen.visibleFrame
-        var origin = NSPoint(
-            x: mouseLocation.x - Self.shelfSize.width / 2,
-            y: mouseLocation.y - Self.shelfSize.height - 40
-        )
-        origin.x = min(max(origin.x, visibleFrame.minX + margin), visibleFrame.maxX - Self.shelfSize.width - margin)
-        origin.y = min(max(origin.y, visibleFrame.minY + margin), visibleFrame.maxY - Self.shelfSize.height - margin)
-        panel.setFrameOrigin(origin)
     }
 }

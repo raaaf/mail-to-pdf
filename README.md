@@ -19,18 +19,24 @@ entirely in the menubar.
   it. This works even while the popover is closed.
 - **Left-click** the icon to open/close a popover with the same drop zone,
   a "Datei auswählen…" file picker, and the status/preview UI.
-- **Right-click** the icon for a menu with "Einstellungen…" (Cmd+,, a
-  settings window with a "Bei Anmeldung starten" launch-at-login toggle plus
-  app info and a link to the author's site) and "Beenden" (Cmd+Q) to quit.
+- **Right-click** the icon (or use the gear menu in the popover) for
+  "Einstellungen…" (Cmd+,) and "Beenden" (Cmd+Q). Settings: launch at login,
+  "Externe Bilder laden" (remote content is blocked by default), a default
+  output folder (saves without a dialog), a filename template with
+  placeholders ({Datum} {Händler} {Betrag} {Betreff} {Absender}) and live
+  preview, merging PDF attachments into the email PDF, and saving all
+  attachments.
 - The icon briefly swaps to a checkmark or an x to confirm success or
   failure, even if the popover is closed at the time.
-- **A small drop shelf fades in just below the cursor** whenever
-  you start dragging a Mail message or a `.eml` file anywhere in the system,
-  so you don't have to aim for the menubar icon or hover the very top edge
-  of the screen (which can trigger Mission Control). It works over
-  fullscreen apps and on every Space. Drop on it and it turns into a live
-  status card right there, showing conversion progress and the page preview
-  before the save panel appears, instead of just disappearing.
+- **A drop zone grows out of the notch** (a pill below the menu bar on
+  screens without a notch) whenever you start dragging a Mail message or a
+  `.eml` file anywhere in the system, so you don't have to aim for the
+  menubar icon. It works over fullscreen apps and on every Space, shows
+  progress after the drop and then hides; results appear on the icon, in the
+  popover and as a notification ("Im Finder zeigen").
+- **Shortcuts action** "E-Mail als PDF sichern": takes `.eml` files as input
+  or, without input, converts the messages selected in Mail, and returns the
+  PDFs.
   Privacy note: drag detection only inspects drag types system-wide, and file
   URLs are read only for file drags to check for a `.eml` extension; nothing
   is logged or transmitted.
@@ -40,15 +46,18 @@ entirely in the menubar.
 - Accepts a dragged Mail.app message or a `.eml` file, dropped on the
   menubar icon or on the popover's drop zone (or picked via the file picker).
 - Parses the MIME structure (headers, multipart bodies, charsets, transfer
-  encodings) with a small hand-rolled parser, no third-party dependencies.
+  encodings, RFC 2047/2231, nested messages, inline `cid:` images) with a
+  small hand-rolled parser.
 - Renders the HTML body (or a plain-text fallback) into a paginated A4 PDF,
   with a small header block (From, Subject, Date) prepended.
-- Extracts PDF attachments (by content type or a filename ending in .pdf)
-  and writes them next to the saved email PDF.
+- Extracts PDF attachments (validated by their `%PDF-` header) and writes
+  them next to the saved email PDF, or merges them into it. Optionally saves
+  all other attachments too (quarantined). Sets PDF metadata (title, author,
+  date).
 - Shows a live status card while converting (subject line, then a page-1
   preview of the rendered PDF) in whichever surface you dropped on (popover,
-  drop shelf, or just the menubar icon), then opens a centered save dialog
-  with a smart suggested filename, and saves where you chose. Once per
+  drop zone, or just the menubar icon), then saves to the default folder or
+  opens a centered save dialog with a smart suggested filename. Once per
   dropped email.
 
 ## Smart filenames
@@ -65,10 +74,10 @@ to the date-plus-subject default.
 
 ## Requirements
 
-- Runtime: macOS 15 or later
-- Build: Xcode 26 or later (the code does an unconditional `import
-  FoundationModels`, a macOS 26 SDK framework)
-- Optional: Apple Intelligence enabled on a macOS 26+ Mac, for on-device
+- Runtime: macOS 26 or later
+- Build: Xcode 26 or later, plus SSH access to the private `DesignKit`
+  package (pinned in `project.yml`)
+- Optional: Apple Intelligence enabled, for on-device
   smart filenames; without it, extraction falls back to the regex heuristic
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 

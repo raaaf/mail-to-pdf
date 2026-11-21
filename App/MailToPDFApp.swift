@@ -1,12 +1,17 @@
 import AppKit
+import DesignKit
 
 /// Pure AppDelegate entry point (no SwiftUI `App`/`WindowGroup`): MailToPDF is a menubar-only app
 /// with `LSUIElement` set, so there is no Dock icon and no regular window to host a `Scene`.
 @main
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
 
     static func main() {
+        // Fonts must be registered before the first SwiftUI view is created.
+        let fontFailures = DesignKit.registerFonts()
+        assert(fontFailures.isEmpty, "DesignKit fonts failed to register: \(fontFailures)")
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

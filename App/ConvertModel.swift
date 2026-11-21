@@ -32,36 +32,63 @@ final class ConvertModel {
             }
         }
 
-        /// Icon/color/title for the states that render as a simple result card. `nil` for
+        /// Icon/title for the states that render as a simple result card. `nil` for
         /// `.idle` and `.saving`, which the views render themselves (drop prompt / preview card).
         struct Display {
             let symbol: String
-            let color: Color
             let title: String
         }
 
         var display: Display? {
             switch self {
-            case .converting: Display(symbol: "envelope.open", color: .accentColor, title: "Wird verarbeitet…")
-            case .done: Display(symbol: "checkmark.circle.fill", color: .green, title: "Gespeichert")
-            case .cancelled: Display(symbol: "minus.circle.fill", color: .secondary, title: "Abgebrochen")
-            case .failed: Display(symbol: "xmark.circle.fill", color: .red, title: "Fehlgeschlagen")
+            case .converting: Display(symbol: "envelope.open", title: "Wird verarbeitet…")
+            case .done: Display(symbol: "checkmark.circle.fill", title: "Gespeichert")
+            case .cancelled: Display(symbol: "minus.circle.fill", title: "Abgebrochen")
+            case .failed: Display(symbol: "xmark.circle.fill", title: "Fehlgeschlagen")
             case .idle, .saving: nil
             }
         }
     }
 
-    var state: State = .idle
+    /// Per-mail result, delivered synchronously so no outcome is lost when several mails finish
+    /// back to back (state observation only sees the last state).
+    enum Outcome {
+        case saved(URL, problem: String?)
+        case failed(String)
+    }
 
-    private let renderer = PDFRenderer()
+    var state: State = .idle
+    /// Called once per processed mail, right where `state` becomes `.done` / `.failed`.
+    var onOutcome: (@MainActor (Outcome) -> Void)?
+    /// The file written by the most recent successful save; set right before `state` becomes `.done`.
+    private(set) var lastSavedURL: URL?
+
+    private let pipeline = ConversionPipeline()
     private let logger = Logger(subsystem: "de.rafaelalex.MailToPDF", category: "convert")
     private var resetTask: Task<Void, Never>?
     private var processingTask: Task<Void, Never>?
     private var pendingURLs: [URL] = []
     private var isProcessing = false
+    /// True while `state` is the "E-Mail wird gelesen…" placeholder set by `beginReceiving`.
+    private var isReceivingPlaceholder = false
+    /// Set when the user cancelled while receiving: the late delivery of that drop is discarded.
+    private var discardNextDrop = false
+    /// Test seam: replaces the real parse/render/save pipeline for one URL.
+    private let processor: (@MainActor (URL) async -> Void)?
+
+    init(processor: (@MainActor (URL) async -> Void)? = nil) {
+        self.processor = processor
+    }
 
     /// Reports an error that happened before any file could be parsed (e.g. drag source access).
+    /// Ignored while a conversion is processing, so it cannot overwrite that conversion's state.
     func fail(_ message: String) {
+        guard !isProcessing else { return }
+        if discardNextDrop {
+            discardNextDrop = false
+            return
+        }
+        isReceivingPlaceholder = false
         state = .failed(message)
     }
 
@@ -92,32 +119,59 @@ final class ConvertModel {
     /// name once real processing starts; a no-op unless still idle, so it never clobbers an
     /// already-running conversion.
     func beginReceiving() {
+        discardNextDrop = false
         guard case .idle = state else { return }
         state = .converting("E-Mail wird gelesen…")
+        isReceivingPlaceholder = true
     }
 
     /// Processes each dropped file sequentially, showing one save panel per email.
     /// Queues drops that arrive while a conversion is already in flight instead of
     /// running them concurrently against the shared renderer.
     func handle(_ urls: [URL]) {
+        isReceivingPlaceholder = false
+        if discardNextDrop {
+            discardNextDrop = false
+            urls.forEach(cleanUpIfMailDrop)
+            return
+        }
         pendingURLs.append(contentsOf: urls)
-        guard !isProcessing else { return }
+        startProcessing()
+    }
+
+    /// Runs the queue; once the loop ends (also after a cancel) it restarts if drops arrived meanwhile.
+    private func startProcessing() {
+        guard !isProcessing, !pendingURLs.isEmpty else { return }
         isProcessing = true
         processingTask = Task {
             while !pendingURLs.isEmpty && !Task.isCancelled {
                 let url = pendingURLs.removeFirst()
-                await process(url)
+                if let processor {
+                    await processor(url)
+                } else {
+                    await process(url)
+                }
             }
             isProcessing = false
             processingTask = nil
+            startProcessing()
         }
     }
 
-    /// Cancels the current queue: drops any not-yet-started files and stops the in-flight conversion
-    /// at the next safe checkpoint.
+    /// Cancels the current queue: drops any not-yet-started files (cleaning up Mail temp files) and
+    /// stops the in-flight conversion at the next safe checkpoint. While still receiving a drop
+    /// (nothing queued or running yet), shows "cancelled" and discards that drop when it arrives.
     func cancel() {
+        let dropped = pendingURLs
         pendingURLs.removeAll()
+        dropped.forEach(cleanUpIfMailDrop)
         processingTask?.cancel()
+        if !isProcessing, isReceivingPlaceholder {
+            isReceivingPlaceholder = false
+            discardNextDrop = true
+            state = .cancelled
+            scheduleReset(after: 3)
+        }
     }
 
     /// Cancels any pending auto-reset-to-idle and schedules a new one after `seconds`.
@@ -134,111 +188,68 @@ final class ConvertModel {
         resetTask?.cancel()
         resetTask = nil
         state = .converting(url.lastPathComponent)
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension("pdf")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
+        var rendered: RenderedMail?
+        // Cleans up the temporary PDF on every path; a no-op once `save` moved it into place.
+        defer { rendered?.discard() }
         do {
-            let message = try await Task.detached {
-                try EmailParser.parse(fileURL: url)
-            }.value
-            state = .converting(message.subject.isEmpty ? url.lastPathComponent : message.subject)
-            guard !Task.isCancelled else {
-                state = .cancelled
-                scheduleReset(after: 3)
-                cleanUpIfMailDrop(url)
-                return
+            rendered = try await pipeline.render(url) { [weak self] message in
+                self?.state = .converting(message.subject.isEmpty ? url.lastPathComponent : message.subject)
             }
-            async let invoiceInfo = InvoiceExtractor.extract(from: message)
-            try await renderer.render(message: message, to: tempURL)
-            guard !Task.isCancelled else {
-                state = .cancelled
-                scheduleReset(after: 3)
-                cleanUpIfMailDrop(url)
+            guard let mail = rendered, !Task.isCancelled else {
+                cancelProcessing(url)
                 return
             }
 
-            let preview: (thumbnail: NSImage, pages: Int)?
-            if let rendered = await Task.detached { Self.makePreview(url: tempURL) }.value,
-               let image = NSImage(data: rendered.thumbnailData) {
-                preview = (image, rendered.pages)
+            let destination: URL
+            if let folder = AppSettings.outputFolder {
+                destination = FileNaming.uniqueURL(for: await mail.suggestedFilename(), in: folder)
             } else {
-                preview = nil
-            }
-            // Show the preview immediately; the invoice extraction (which the LLM can stall on)
-            // is awaited only afterwards, right before it's needed for the panel's filename.
-            if let preview {
-                state = .saving(preview: preview.thumbnail, pages: preview.pages)
-                // Lets already-enqueued MainActor observers (the drop shelf's hide-on-.saving
-                // handler) actually run before `presentSavePanel` below blocks the MainActor
-                // inside `runModal()`; without this hop the shelf stays visible for the panel's
-                // entire lifetime.
-                await Task.yield()
-            }
-
-            let invoice = await invoiceInfo
-
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
-            panel.nameFieldStringValue = suggestedFilename(for: message, invoice: invoice)
-            guard presentSavePanel(panel) == .OK, let destination = panel.url else {
-                state = .cancelled
-                scheduleReset(after: 3)
-                cleanUpIfMailDrop(url)
-                return
+                let preview = await Task.detached { Self.makePreview(url: mail.pdfURL) }.value
+                    .flatMap { result in NSImage(data: result.thumbnailData).map { ($0, result.pages) } }
+                if let preview {
+                    state = .saving(preview: preview.0, pages: preview.1)
+                    // Lets already-enqueued MainActor observers (the drop shelf's hide-on-.saving
+                    // handler) actually run before `presentSavePanel` below blocks the MainActor
+                    // inside `runModal()`; without this hop the shelf stays visible for the panel's
+                    // entire lifetime.
+                    await Task.yield()
+                }
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.pdf]
+                panel.nameFieldStringValue = await mail.suggestedFilename()
+                guard presentSavePanel(panel) == .OK, let chosen = panel.url else {
+                    cancelProcessing(url)
+                    return
+                }
+                destination = chosen
             }
 
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.moveItem(at: tempURL, to: destination)
-
-            let failedAttachments = saveAttachments(message.pdfAttachments,
-                                                      baseName: destination.deletingPathExtension().lastPathComponent,
-                                                      directory: destination.deletingLastPathComponent())
-
-            if failedAttachments > 0 {
-                state = .failed("\(failedAttachments) von \(message.pdfAttachments.count) Anhängen konnten nicht gespeichert werden.")
+            let saved = try pipeline.save(mail, to: destination)
+            lastSavedURL = saved.url
+            if let problem = saved.problemMessage {
+                state = .failed(problem)
+                onOutcome?(.saved(saved.url, problem: problem))
             } else {
-                state = .done(destination.lastPathComponent)
+                state = .done(saved.url.lastPathComponent)
+                onOutcome?(.saved(saved.url, problem: nil))
                 scheduleReset(after: 3)
             }
             cleanUpIfMailDrop(url)
+        } catch is CancellationError {
+            cancelProcessing(url)
         } catch {
-            logger.error("Failed to convert \(url.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
-            fail("Die E-Mail konnte nicht verarbeitet werden. Prüfe die Datei oder versuche es erneut.")
+            logger.error("Failed to convert \(url.lastPathComponent): \(String(describing: error))")
+            let message = "Die E-Mail konnte nicht verarbeitet werden. Prüfe die Datei oder versuche es erneut."
+            state = .failed(message)
+            onOutcome?(.failed(message))
             cleanUpIfMailDrop(url)
         }
     }
 
-    /// Writes each PDF attachment next to the saved email PDF, deduping filename collisions.
-    /// Returns the number of attachments that could not be written.
-    private func saveAttachments(_ attachments: [PDFAttachment], baseName: String, directory: URL) -> Int {
-        var failed = 0
-        for attachment in attachments {
-            let sanitized = FilenameSanitizer.sanitize(attachment.filename)
-            let url = uniqueURL(for: "\(baseName) – \(sanitized)", in: directory)
-            do {
-                try attachment.data.write(to: url)
-            } catch {
-                failed += 1
-            }
-        }
-        return failed
-    }
-
-    /// Appends " 2", " 3", ... before the extension until the filename no longer collides.
-    private func uniqueURL(for filename: String, in directory: URL) -> URL {
-        let stem = (filename as NSString).deletingPathExtension
-        let ext = (filename as NSString).pathExtension
-        var candidate = directory.appendingPathComponent(filename)
-        var counter = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            let suffixed = ext.isEmpty ? "\(stem) \(counter)" : "\(stem) \(counter).\(ext)"
-            candidate = directory.appendingPathComponent(suffixed)
-            counter += 1
-        }
-        return candidate
+    private func cancelProcessing(_ url: URL) {
+        state = .cancelled
+        scheduleReset(after: 3)
+        cleanUpIfMailDrop(url)
     }
 
     /// Removes Mail's temporary drop file (and its parent directory, if now empty) after processing.
@@ -291,25 +302,15 @@ final class ConvertModel {
         return panel.runModal()
     }
 
-    /// Builds "<date> <merchant> <amount>.pdf" from whatever `invoice` could extract, omitting
-    /// missing parts. The amount is what makes the name self-sufficient without the subject, so
-    /// the sanitized subject is appended whenever no amount was extracted, regardless of whether
-    /// a merchant was found.
-    func suggestedFilename(for message: EmailMessage, invoice: InvoiceInfo = InvoiceInfo(merchant: nil, amount: nil)) -> String {
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        let dateString = dateFormatter.string(from: message.date ?? Date())
-
-        var parts = [dateString]
-        if let merchant = invoice.merchant, !merchant.isEmpty {
-            parts.append(FilenameSanitizer.sanitize(merchant, maxLength: 60, fallback: ""))
-        }
-        if let amount = invoice.amount, !amount.isEmpty {
-            parts.append(FilenameSanitizer.sanitize(amount, maxLength: 20, fallback: ""))
-        }
-        if invoice.amount == nil {
-            parts.append(FilenameSanitizer.sanitize(message.subject, maxLength: 80, fallback: "E-Mail"))
-        }
-        return parts.filter { !$0.isEmpty }.joined(separator: " ") + ".pdf"
+    /// Renders the filename template for `message`; the default template gives
+    /// "<date> <merchant> <amount>.pdf" with the subject standing in for a missing amount.
+    func suggestedFilename(
+        for message: EmailMessage,
+        invoice: InvoiceInfo = InvoiceInfo(merchant: nil, amount: nil),
+        template: String = FilenameTemplate.defaultTemplate
+    ) -> String {
+        FilenameTemplate.render(template, values: FilenameValues(
+            date: message.date, merchant: invoice.merchant, amount: invoice.amount,
+            subject: message.subject, sender: message.from))
     }
 }

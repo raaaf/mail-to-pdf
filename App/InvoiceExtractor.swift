@@ -26,7 +26,6 @@ private final class ResumeOnce: @unchecked Sendable {
 
 /// On-device extraction schema for Apple Intelligence (macOS 26+ only). Kept at file scope: an
 /// `@Generable` type cannot be declared locally inside a function.
-@available(macOS 26.0, *)
 @Generable
 private struct ExtractedInvoice {
     @Guide(description: "The merchant or company name that issued this invoice or receipt")
@@ -49,7 +48,7 @@ enum InvoiceExtractor {
         let text = extractionText(for: message)
         guard !text.isEmpty else { return InvoiceInfo(merchant: nil, amount: nil) }
 
-        if #available(macOS 26.0, *), case .available = SystemLanguageModel.default.availability,
+        if case .available = SystemLanguageModel.default.availability,
            let info = await withLLMTimeout(text: text) {
             return info
         }
@@ -58,7 +57,6 @@ enum InvoiceExtractor {
 
     // MARK: - On-device LLM path (macOS 26+)
 
-    @available(macOS 26.0, *)
     private static func withLLMTimeout(text: String) async -> InvoiceInfo? {
         // A `withTaskGroup`-based race is not enough here: `group.cancelAll()` only requests
         // cooperative cancellation, but `withTaskGroup` still awaits every child task before the
@@ -113,7 +111,6 @@ enum InvoiceExtractor {
     /// `@unchecked Sendable` box that lets `withLLMTimeout`'s `onCancel` handler reach the
     /// continuation and the racing LLM task, which are only created inside the `operation`
     /// closure and may not exist yet when cancellation fires. All access is serialized by `lock`.
-    @available(macOS 26.0, *)
     private final class ContinuationBox: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<InvoiceInfo?, Never>?
@@ -166,7 +163,6 @@ enum InvoiceExtractor {
         }
     }
 
-    @available(macOS 26.0, *)
     private static func extractWithLLM(text: String) async -> InvoiceInfo? {
         do {
             let session = LanguageModelSession(

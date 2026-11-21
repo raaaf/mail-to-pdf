@@ -132,86 +132,31 @@ final class DropTargetView: NSView {
         return true
     }
 
-    // MARK: - Mail.app selection export (AppleScript)
-
-    private static let mailAccessErrorMessage = "Zugriff auf Mail wurde verweigert. Erlaube ihn unter Systemeinstellungen > Datenschutz & Sicherheit > Automation."
+    // MARK: - Mail.app selection export (AppleScript, see MailSelection)
 
     /// Converts the messages currently selected in Mail.app (a drag always carries the selection,
-    /// so dragging N selected messages converts all N) by running an AppleScript off the main
-    /// actor, writing each raw source to a temp .eml file, then hopping back to report the result.
+    /// so dragging N selected messages converts all N) by exporting off the main actor,
+    /// then hopping back to report the result.
     private func receiveMailSelection() {
         Task.detached { [weak self] in
-            let urls = Self.writeMailSelectionToFiles()
+            let outcome = MailSelection.export()
             await MainActor.run {
                 guard let self else { return }
-                if let urls, !urls.isEmpty {
+                if case .files(let urls) = outcome {
                     self.onFiles?(urls)
-                } else {
-                    self.onError?(Self.mailAccessErrorMessage)
+                } else if let message = MailSelection.errorMessage(for: outcome) {
+                    self.onError?(message)
                 }
             }
         }
     }
 
-    /// Runs the AppleScript and writes each returned message source to a temp .eml file.
-    /// Returns nil on script error or empty selection, so the caller reports a single error.
-    private nonisolated static func writeMailSelectionToFiles() -> [URL]? {
-        guard let sources = runMailSelectionSources(), !sources.isEmpty else { return nil }
-
-        let destinationDir = makeTempDestinationDirectory()
-        var urls: [URL] = []
-        for (index, source) in sources.enumerated() {
-            let data = source.data(using: .utf8) ?? source.data(using: .isoLatin1) ?? Data()
-            let url = destinationDir.appendingPathComponent("message-\(index + 1).eml")
-            if (try? data.write(to: url)) != nil {
-                urls.append(url)
-            }
-        }
-        return urls
-    }
-
-    /// Uses `NSAppleScript` (not `osascript`) so the TCC automation prompt attributes to this app.
-    private nonisolated static func runMailSelectionSources() -> [String]? {
-        let source = """
-        tell application "Mail"
-            set msgList to selection
-            set srcList to {}
-            repeat with m in msgList
-                set end of srcList to (source of m) as string
-            end repeat
-            return srcList
-        end tell
-        """
-        guard let script = NSAppleScript(source: source) else { return nil }
-        var errorInfo: NSDictionary?
-        let result = script.executeAndReturnError(&errorInfo)
-        if errorInfo != nil { return nil }
-
-        let count = result.numberOfItems
-        guard count > 0 else { return [] }
-        var sources: [String] = []
-        for index in 1...count {
-            if let value = result.atIndex(index)?.stringValue {
-                sources.append(value)
-            }
-        }
-        return sources
-    }
-
     // MARK: - File promise receiving (fallback for other apps/OS versions)
-
-    /// Creates a fresh temp subdirectory to receive converted/exported message files into.
-    private nonisolated static func makeTempDestinationDirectory() -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MailToPDF-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
 
     /// Receives every promised file into a fresh temp subdirectory, skipping files that error out,
     /// then hops back to the main actor once all receivers have completed.
     private func receivePromises(_ receivers: [NSFilePromiseReceiver]) {
-        let destinationDir = Self.makeTempDestinationDirectory()
+        let destinationDir = MailSelection.makeTempDirectory()
         let collected = ReceivedURLBox()
         let group = DispatchGroup()
         for receiver in receivers {
@@ -225,9 +170,34 @@ final class DropTargetView: NSView {
             // group.notify(queue: .main) guarantees this runs on the main thread; assumeIsolated
             // makes that guarantee visible to the compiler so `self` (a @MainActor type) can be touched.
             MainActor.assumeIsolated {
-                let urls = collected.urls
-                guard !urls.isEmpty else { return }
-                self?.onFiles?(urls)
+                guard let self else { return }
+                let received = collected.urls
+                let emails = received.filter { self.isEML($0) }
+                for url in received where !emails.contains(url) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                if emails.isEmpty {
+                    try? FileManager.default.removeItem(at: destinationDir)
+                    self.onError?(received.isEmpty ? MailSelection.unreadableFileMessage
+                                                   : "Nur E-Mails (.eml) können umgewandelt werden.")
+                } else {
+                    self.onFiles?(emails)
+                }
+            }
+        }
+    }
+
+    /// True if the pasteboard offers a file promise whose declared type is an email message or `.eml`.
+    /// Shared by the drop target and the drop shelf's drag detection.
+    static func hasEmailFilePromise(_ pasteboard: NSPasteboard) -> Bool {
+        guard pasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil),
+              let receivers = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil)
+                as? [NSFilePromiseReceiver] else { return false }
+        return receivers.contains { receiver in
+            receiver.fileTypes.contains { type in
+                type.lowercased() == "eml" || UTType(type).map {
+                    $0.conforms(to: .emailMessage) || $0.preferredFilenameExtension == "eml"
+                } == true
             }
         }
     }
@@ -237,7 +207,7 @@ final class DropTargetView: NSView {
         if pasteboard.types?.contains(Self.mailMessageTransferType) == true {
             return true
         }
-        if pasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil) {
+        if Self.hasEmailFilePromise(pasteboard) {
             return true
         }
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {

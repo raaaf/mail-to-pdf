@@ -1,3 +1,5 @@
+import DesignKit
+import DesignTokens
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -5,9 +7,15 @@ struct ContentView: View {
     let model: ConvertModel
     @State private var isTargeted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.self) private var environment
 
-    init(model: ConvertModel) {
+    let onOpenSettings: () -> Void
+    let onQuit: () -> Void
+
+    init(model: ConvertModel, onOpenSettings: @escaping () -> Void, onQuit: @escaping () -> Void) {
         self.model = model
+        self.onOpenSettings = onOpenSettings
+        self.onQuit = onQuit
     }
 
     var body: some View {
@@ -30,11 +38,11 @@ struct ContentView: View {
 
     private var dropZone: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 22)
-                .fill(isTargeted ? Color.accentColor.opacity(0.14) : Color(nsColor: .windowBackgroundColor))
-            RoundedRectangle(cornerRadius: 22)
+            RoundedRectangle(cornerRadius: DKRadius.large, style: .continuous)
+                .fill(isTargeted ? DesignTokens.Palette.accentTint : DesignTokens.Palette.surfaceGround)
+            RoundedRectangle(cornerRadius: DKRadius.large, style: .continuous)
                 .strokeBorder(
-                    isTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
+                    isTargeted ? DesignTokens.Palette.accent : DesignTokens.Palette.borderControl,
                     style: StrokeStyle(lineWidth: 2, dash: [9, 7]))
             ViewThatFits(in: .vertical) {
                 stateContent
@@ -42,11 +50,11 @@ struct ContentView: View {
                     stateContent
                 }
             }
-            .padding(24)
+            .padding(DKSpacing.screenPadding)
             .multilineTextAlignment(.center)
-            .animation(reduceMotion ? nil : .spring(duration: 0.35), value: model.state)
+            .dkAnimation(.content, value: model.state)
         }
-        .padding(16)
+        .padding(DKSpacing.block)
         .overlay {
             MailDropView(
                 onTargeted: { isTargeted = $0 },
@@ -55,19 +63,26 @@ struct ContentView: View {
                 onDropStarted: { model.beginReceiving() }
             )
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isTargeted)
+        .overlay(alignment: .bottomTrailing) { optionsMenu }
+        .dkAnimation(.content, value: isTargeted)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ablagebereich für E-Mails")
         .accessibilityValue(accessibilityStateValue)
         .accessibilityHint("Ziehe eine E-Mail aus Apple Mail hierher oder wähle eine .eml-Datei aus, um sie als PDF zu speichern")
-        .onChange(of: model.state) { _, _ in
-            let text = accessibilityStateValue
-            guard !text.isEmpty else { return }
-            NSAccessibility.post(
-                element: NSApp.mainWindow ?? NSApp as Any,
-                notification: .announcementRequested,
-                userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            Button("Einstellungen…", action: onOpenSettings)
+            Button("Beenden", action: onQuit)
+        } label: {
+            Image(systemName: "gearshape")
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .padding(DKSpacing.block + DKSpacing.dense)
+        .accessibilityLabel("Optionen")
     }
 
     // MARK: - State-driven center content
@@ -91,79 +106,89 @@ struct ContentView: View {
     }
 
     private var defaultStateContent: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: DKSpacing.dense) {
             icon
-                .font(.system(size: 54, weight: .light))
-                .contentTransition(.symbolEffect(.replace))
+                .font(DKTypography.display.font(size: Self.iconSize, in: environment))
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .accessibilityHidden(true)
             Text(title)
-                .font(.title3.weight(.medium))
+                .dk(.title)
             subtitleText
-                .font(.callout)
             if case .converting = model.state {
-                ProgressView().controlSize(.small)
+                ProgressView().progressViewStyle(.dk)
                 Button("Abbrechen") { model.cancel() }
+                    .buttonStyle(.dkSecondary)
                     .keyboardShortcut(.cancelAction)
-                    .padding(.top, 2)
+            } else if case .failed = model.state {
+                Button("Schließen") { model.dismissFailure() }
+                    .buttonStyle(.dkSecondary)
+                    .keyboardShortcut(.cancelAction)
             } else {
                 Button("Datei auswählen…") { chooseFiles() }
+                    .buttonStyle(.dkPrimary)
                     .keyboardShortcut("o", modifiers: .command)
-                    .padding(.top, 2)
             }
             if case .idle = model.state {
                 Text(".eml · Nachricht aus Apple Mail")
-                    .font(.caption).foregroundStyle(.tertiary)
-                    .padding(.top, 2)
+                    .dk(.micro)
             }
         }
-        .onTapGesture { model.dismissFailure() }
     }
 
     /// The "saving" state: a page-1 thumbnail with a page-count caption. No icon slot and no
     /// buttons here, the save panel sheet above it owns the save/cancel actions.
     private func previewCard(image: NSImage, pages: Int) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: DKSpacing.item) {
             Image(nsImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: 220, maxHeight: 300)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+                .clipShape(RoundedRectangle(cornerRadius: DKRadius.small, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: DKRadius.small, style: .continuous)
+                        .strokeBorder(DesignTokens.Palette.borderDefault)
+                }
                 .accessibilityHidden(true)
             Text(ConvertModel.pageCountLabel(pages))
-                .font(.callout).foregroundStyle(.secondary)
+                .dk(.body)
         }
     }
+
+    private static let iconSize: CGFloat = 54
 
     @ViewBuilder
     private var icon: some View {
         switch model.state {
         case .idle:
             Image(systemName: "envelope.arrow.triangle.branch")
-                .foregroundStyle(isTargeted ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isTargeted ? DesignTokens.Palette.accent : DesignTokens.Palette.textTertiary)
                 .scaleEffect(isTargeted && !reduceMotion ? 1.08 : 1)
         case .saving:
             Image(systemName: "envelope.open")
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(DesignTokens.Palette.textPrimary)
         case .converting:
             if let display = model.state.display {
                 Image(systemName: display.symbol)
-                    .foregroundStyle(display.color)
+                    .foregroundStyle(DesignTokens.Palette.textPrimary)
                     .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
             }
         case .done:
             if let display = model.state.display {
                 if reduceMotion {
-                    Image(systemName: display.symbol).foregroundStyle(display.color)
+                    Image(systemName: display.symbol).foregroundStyle(DesignTokens.Palette.semanticAvailableText)
                 } else {
                     Image(systemName: display.symbol)
-                        .foregroundStyle(display.color)
+                        .foregroundStyle(DesignTokens.Palette.semanticAvailableText)
                         .symbolEffect(.bounce, options: .nonRepeating, value: model.state)
                 }
             }
-        case .failed, .cancelled:
+        case .failed:
             if let display = model.state.display {
-                Image(systemName: display.symbol).foregroundStyle(display.color)
+                Image(systemName: display.symbol).foregroundStyle(DesignTokens.Palette.semanticDangerText)
+            }
+        case .cancelled:
+            if let display = model.state.display {
+                Image(systemName: display.symbol).foregroundStyle(DesignTokens.Palette.textTertiary)
             }
         }
     }
@@ -171,14 +196,14 @@ struct ContentView: View {
     private var title: String {
         switch model.state {
         case .idle: "E-Mail hierher ziehen"
-        case .saving: "Wird gespeichert…"
+        case .saving: "Speicherort wählen"
         case .converting, .done, .failed, .cancelled: model.state.display?.title ?? ""
         }
     }
 
     private var subtitleText: some View {
         Text(subtitleString)
-            .foregroundStyle(subtitleColor)
+            .dk(.body, tone: subtitleTone)
             .lineLimit(subtitleTruncates ? 1 : nil)
             .truncationMode(.middle)
     }
@@ -194,8 +219,8 @@ struct ContentView: View {
         }
     }
 
-    private var subtitleColor: Color {
-        if case .failed = model.state { return .red }
+    private var subtitleTone: DKTextTone {
+        if case .failed = model.state { return .primary }
         return .secondary
     }
 
@@ -212,7 +237,7 @@ struct ContentView: View {
         case .converting: "Verarbeitung läuft"
         case .saving(_, let pages): "Vorschau bereit, \(pages) Seiten, Speichern-Dialog geöffnet"
         case .done: "Erfolgreich gespeichert"
-        case .failed(let message): "\(message). Klicken zum Schließen"
+        case .failed(let message): message
         case .cancelled: "Abgebrochen"
         }
     }

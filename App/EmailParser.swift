@@ -8,11 +8,30 @@ struct EmailMessage: Sendable {
     var htmlBody: String?
     var plainBody: String?
     var pdfAttachments: [PDFAttachment]
+    /// Non-PDF attachments (no inline images, no S/MIME signatures).
+    var otherAttachments: [MailAttachment] = []
+    /// Non-PDF parts carrying a Content-ID (typically inline images), keyed by the id without `<>`.
+    var inlineParts: [String: InlinePart] = [:]
+    /// PDF attachments that were empty or did not contain PDF data and were therefore dropped.
+    var skippedAttachmentCount = 0
+}
+
+/// A MIME part referenced from the HTML body via `cid:`.
+struct InlinePart: Sendable {
+    var mimeType: String
+    var data: Data
 }
 
 /// A PDF file extracted from a MIME part.
 struct PDFAttachment: Sendable {
     var filename: String
+    var data: Data
+}
+
+/// A non-PDF file attached to the message.
+struct MailAttachment: Sendable {
+    var filename: String
+    var mimeType: String
     var data: Data
 }
 
@@ -22,6 +41,18 @@ enum EmailParserError: Error {
 
 /// Filename sanitization shared by attachment names (EmailParser) and suggested PDF names (ConvertModel).
 enum FilenameSanitizer {
+    /// Caps a filename to `maxBytes` of UTF-8, shortening the stem at a Character boundary and
+    /// keeping the extension. Names within the limit are returned unchanged.
+    static func cappedFilename(_ name: String, maxBytes: Int = 255) -> String {
+        guard name.utf8.count > maxBytes else { return name }
+        let ext = (name as NSString).pathExtension
+        let dotExt = (!ext.isEmpty && ext.utf8.count <= 16) ? "." + ext : ""
+        var stem = String(name.dropLast(dotExt.count))
+        let budget = max(maxBytes - dotExt.utf8.count, 0)
+        while stem.utf8.count > budget, !stem.isEmpty { stem.removeLast() }
+        return stem + dotExt
+    }
+
     /// Strips path separators and control characters, collapses whitespace, and caps length.
     static func sanitize(_ raw: String, maxLength: Int = 255, fallback: String = "Datei") -> String {
         var cleaned = raw
@@ -57,9 +88,15 @@ enum EmailParser {
         var result = ParseResult()
         walk(partData: data, into: &result)
 
+        // Bodies of attached messages are only a fallback when the outer message has no text body.
+        let hasOuterBody = result.htmlBody != nil || result.plainBody != nil
         return EmailMessage(subject: subject, from: from, date: date,
-                             htmlBody: result.htmlBody, plainBody: result.plainBody,
-                             pdfAttachments: result.pdfAttachments)
+                             htmlBody: hasOuterBody ? result.htmlBody : result.nestedHtmlBody,
+                             plainBody: hasOuterBody ? result.plainBody : result.nestedPlainBody,
+                             pdfAttachments: result.pdfAttachments,
+                             otherAttachments: result.otherAttachments,
+                             inlineParts: result.inlineParts,
+                             skippedAttachmentCount: result.skippedAttachmentCount)
     }
 
     static func parse(fileURL: URL) throws -> EmailMessage {
@@ -72,6 +109,11 @@ enum EmailParser {
         var htmlBody: String?
         var plainBody: String?
         var pdfAttachments: [PDFAttachment] = []
+        var otherAttachments: [MailAttachment] = []
+        var inlineParts: [String: InlinePart] = [:]
+        var skippedAttachmentCount = 0
+        var nestedHtmlBody: String?
+        var nestedPlainBody: String?
     }
 
     /// Maximum multipart nesting depth; guards against stack exhaustion on crafted/malicious input.
@@ -79,7 +121,7 @@ enum EmailParser {
 
     /// Walks one MIME part (headers + body). Recurses into multipart containers, collects the first
     /// text/html and text/plain leaf bodies found (depth-first) and any PDF attachments.
-    private static func walk(partData: Data, into result: inout ParseResult, depth: Int = 0) {
+    private static func walk(partData: Data, into result: inout ParseResult, depth: Int = 0, nested: Bool = false) {
         let (headerData, bodyData) = splitHeaderAndBody(partData)
         let headers = parseHeaders(headerData)
         let contentType = parseContentType(headerValue(headers, "Content-Type"))
@@ -89,39 +131,106 @@ enum EmailParser {
         if contentType.type.hasPrefix("multipart/"), let boundary = contentType.params["boundary"] {
             guard depth < maxMultipartDepth else { return }
             for sub in splitMultipart(body: bodyData, boundary: boundary) {
-                walk(partData: sub, into: &result, depth: depth + 1)
+                walk(partData: sub, into: &result, depth: depth + 1, nested: nested)
             }
             return
         }
 
-        var filename: String?
-        if let raw = disposition?.params["filename"] {
-            filename = decodeEncodedWords(raw)
-        } else if let rawStar = disposition?.params["filename*"] {
-            filename = decodeRFC2231(rawStar)
-        } else if let nameParam = contentType.params["name"] {
-            filename = decodeEncodedWords(nameParam)
+        if contentType.type == "message/rfc822" {
+            guard depth < maxMultipartDepth else { return }
+            let inner = decodeBody(bodyData, transferEncoding: transferEncoding)
+            let emlName = rfc2231Value(disposition?.params ?? [:], "filename")
+                ?? rfc2231Value(contentType.params, "name")
+            if disposition?.main.lowercased() == "attachment" || emlName != nil {
+                var name = FilenameSanitizer.sanitize(emlName ?? "", fallback: "Nachricht.eml")
+                if !name.lowercased().hasSuffix(".eml") { name += ".eml" }
+                result.otherAttachments.append(MailAttachment(
+                    filename: name, mimeType: contentType.type, data: inner))
+            }
+            walk(partData: inner, into: &result, depth: depth + 1, nested: true)
+            return
         }
+
+        let filename = rfc2231Value(disposition?.params ?? [:], "filename")
+            ?? rfc2231Value(contentType.params, "name")
+        let data = decodeBody(bodyData, transferEncoding: transferEncoding)
 
         let isPDF = contentType.type == "application/pdf" || (filename?.lowercased().hasSuffix(".pdf") ?? false)
         if isPDF {
-            let data = decodeBody(bodyData, transferEncoding: transferEncoding)
+            guard !data.isEmpty, data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else {
+                result.skippedAttachmentCount += 1
+                return
+            }
             let name = FilenameSanitizer.sanitize(filename ?? "Anhang.pdf", fallback: "Anhang.pdf")
-            result.pdfAttachments.append(PDFAttachment(filename: name, data: data))
+            result.pdfAttachments.append(PDFAttachment(filename: forcePDFExtension(name), data: data))
             return
         }
 
-        if contentType.type == "text/html", result.htmlBody == nil {
-            let data = decodeBody(bodyData, transferEncoding: transferEncoding)
-            result.htmlBody = decodeCharset(data, charset: contentType.params["charset"])
-            return
+        let hasContentID = headerValue(headers, "Content-ID")?.trimmingCharacters(in: .whitespaces).isEmpty == false
+        let isAttachmentDisposition = disposition?.main.lowercased() == "attachment"
+        let isInline = hasContentID && !isAttachmentDisposition
+        let isTextBody = (contentType.type == "text/html" || contentType.type == "text/plain") && !isAttachmentDisposition
+        let isSignature = contentType.type == "application/pkcs7-signature"
+            || contentType.type == "application/x-pkcs7-signature"
+            || (filename?.lowercased().hasSuffix(".p7s") ?? false)
+        if !isSignature, !isInline, !isTextBody, isAttachmentDisposition || filename != nil {
+            result.otherAttachments.append(MailAttachment(
+                filename: FilenameSanitizer.sanitize(filename ?? "", fallback: "Anhang"),
+                mimeType: contentType.type,
+                data: data))
         }
 
-        if contentType.type == "text/plain", result.plainBody == nil {
-            let data = decodeBody(bodyData, transferEncoding: transferEncoding)
-            result.plainBody = decodeCharset(data, charset: contentType.params["charset"])
-            return
+        if var contentID = headerValue(headers, "Content-ID")?.trimmingCharacters(in: .whitespaces) {
+            if contentID.hasPrefix("<"), contentID.hasSuffix(">"), contentID.count >= 2 {
+                contentID = String(contentID.dropFirst().dropLast())
+            }
+            if !contentID.isEmpty {
+                result.inlineParts[contentID] = InlinePart(mimeType: contentType.type, data: data)
+            }
         }
+
+        if isAttachmentDisposition { return }
+
+        if contentType.type == "text/html" {
+            let text = decodeCharset(data, charset: contentType.params["charset"])
+            if nested {
+                if result.nestedHtmlBody == nil { result.nestedHtmlBody = text }
+            } else if result.htmlBody == nil {
+                result.htmlBody = text
+            }
+        } else if contentType.type == "text/plain" {
+            let text = decodeCharset(data, charset: contentType.params["charset"])
+            if nested {
+                if result.nestedPlainBody == nil { result.nestedPlainBody = text }
+            } else if result.plainBody == nil {
+                result.plainBody = text
+            }
+        }
+    }
+
+    /// Replaces any existing extension with `.pdf` (or appends it when there is none).
+    private static func forcePDFExtension(_ name: String) -> String {
+        let ns = name as NSString
+        let ext = ns.pathExtension
+        if ext.lowercased() == "pdf" { return name }
+        return (ext.isEmpty ? name : ns.deletingPathExtension) + ".pdf"
+    }
+
+    /// Replaces `cid:<id>` references to known inline parts with base64 `data:` URIs; unknown ids stay.
+    static func resolveInlineImages(in html: String, parts: [String: InlinePart]) -> String {
+        guard !parts.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"cid:([^"'\s)>]+)"#, options: .caseInsensitive) else {
+            return html
+        }
+        let original = html as NSString
+        var result = original
+        for match in regex.matches(in: html, range: NSRange(location: 0, length: original.length)).reversed() {
+            let id = original.substring(with: match.range(at: 1))
+            guard let part = parts[id] ?? parts[id.removingPercentEncoding ?? id] else { continue }
+            let uri = "data:\(part.mimeType);base64,\(part.data.base64EncodedString())"
+            result = result.replacingCharacters(in: match.range, with: uri) as NSString
+        }
+        return result as String
     }
 
     // MARK: - Header / body split
@@ -142,10 +251,10 @@ enum EmailParser {
         return (data, Data())
     }
 
-    /// Parses and RFC 5322 line-unfolds headers. Bytes are read as Latin-1 (lossless 1:1 byte mapping)
-    /// since header structure itself is always ASCII; non-ASCII text lives in RFC 2047 encoded-words.
+    /// Parses and RFC 5322 line-unfolds headers. Bytes are read as strict UTF-8 first (raw 8-bit
+    /// headers are usually UTF-8), falling back to Latin-1 (lossless 1:1 byte mapping).
     private static func parseHeaders(_ headerData: Data) -> [(name: String, value: String)] {
-        guard let raw = String(data: headerData, encoding: .isoLatin1) else { return [] }
+        guard let raw = String(data: headerData, encoding: .utf8) ?? String(data: headerData, encoding: .isoLatin1) else { return [] }
         let rawLines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
 
         var unfolded: [String] = []
@@ -214,13 +323,63 @@ enum EmailParser {
         return (main, params)
     }
 
-    /// Simple RFC 2231 extended parameter form: `charset'language'percent-encoded-value`.
-    /// Continuation parameters (`filename*0*=`, etc.) are not supported.
+    /// Resolves a parameter per RFC 2231: `key*` (extended) wins over `key`; continuations
+    /// (`key*0*`, `key*1*`, or non-star `key*0`) are joined in index order; percent-escapes are
+    /// decoded with the declared charset. Falls back to the RFC 2047 form of the plain `key`.
+    private static func rfc2231Value(_ params: [String: String], _ key: String) -> String? {
+        if let extended = params[key + "*"] {
+            return decodeRFC2231(extended)
+        }
+        var segments: [(index: Int, encoded: Bool, value: String)] = []
+        for (name, value) in params where name.hasPrefix(key + "*") {
+            var rest = String(name.dropFirst(key.count + 1))
+            let encoded = rest.hasSuffix("*")
+            if encoded { rest.removeLast() }
+            if let index = Int(rest) { segments.append((index, encoded, value)) }
+        }
+        guard !segments.isEmpty else { return params[key].map(decodeEncodedWords) }
+
+        segments.sort { $0.index < $1.index }
+        var charset: String?
+        var bytes = [UInt8]()
+        for (position, segment) in segments.enumerated() {
+            var value = segment.value
+            if segment.encoded {
+                let parts = value.components(separatedBy: "'")
+                if position == 0, parts.count >= 3 {
+                    charset = parts[0]
+                    value = parts[2...].joined(separator: "'")
+                }
+                bytes += percentDecodedBytes(value)
+            } else {
+                bytes += Array(value.utf8)
+            }
+        }
+        return decodeCharset(Data(bytes), charset: charset)
+    }
+
+    /// RFC 2231 extended value: `charset'language'percent-encoded-value`.
     private static func decodeRFC2231(_ raw: String) -> String {
         let parts = raw.components(separatedBy: "'")
         guard parts.count >= 3 else { return raw }
         let encodedValue = parts[2...].joined(separator: "'")
-        return encodedValue.removingPercentEncoding ?? encodedValue
+        return decodeCharset(Data(percentDecodedBytes(encodedValue)), charset: parts[0])
+    }
+
+    private static func percentDecodedBytes(_ text: String) -> [UInt8] {
+        let chars = Array(text.utf8)
+        var bytes = [UInt8]()
+        var i = 0
+        while i < chars.count {
+            if chars[i] == 0x25, i + 2 < chars.count, let hi = hexValue(chars[i + 1]), let lo = hexValue(chars[i + 2]) {
+                bytes.append(UInt8(hi * 16 + lo))
+                i += 3
+            } else {
+                bytes.append(chars[i])
+                i += 1
+            }
+        }
+        return bytes
     }
 
     // MARK: - Multipart boundary splitting
@@ -245,6 +404,7 @@ enum EmailParser {
             let lineEnd = newlineIndex ?? end
             var matchEnd = lineEnd
             if matchEnd > lineStart, body[matchEnd - 1] == 0x0D { matchEnd -= 1 }
+            while matchEnd > lineStart, body[matchEnd - 1] == 0x20 || body[matchEnd - 1] == 0x09 { matchEnd -= 1 }
             let lineBytes = body.subdata(in: lineStart..<matchEnd)
 
             // Content ends right before the EOL (CRLF or LF) that precedes this line, since that
@@ -273,6 +433,8 @@ enum EmailParser {
             guard let nl = newlineIndex else { break }
             lineStart = nl + 1
         }
+        // No closing delimiter: the last part still counts.
+        if collecting { parts.append(body.subdata(in: partStart..<end)) }
         return parts
     }
 
@@ -281,12 +443,27 @@ enum EmailParser {
     private static func decodeBody(_ data: Data, transferEncoding: String) -> Data {
         switch transferEncoding {
         case "base64":
-            return Data(base64Encoded: data, options: .ignoreUnknownCharacters) ?? Data()
+            return decodeBase64Leniently(data)
         case "quoted-printable":
             return decodeQuotedPrintable(data)
         default: // "7bit", "8bit", "binary", or anything unrecognized: passthrough
             return data
         }
+    }
+
+    /// Base64 decoding that survives stray characters and missing padding: drops everything outside
+    /// the base64 alphabet, re-pads to a multiple of 4, and as a last resort decodes the longest
+    /// valid prefix.
+    private static func decodeBase64Leniently(_ data: Data) -> Data {
+        let stripped = data.filter { byte in
+            (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte) || (0x30...0x39).contains(byte)
+                || byte == 0x2B || byte == 0x2F
+        }
+        let remainder = stripped.count % 4
+        var padded = stripped
+        if remainder != 0 { padded.append(contentsOf: [UInt8](repeating: 0x3D, count: 4 - remainder)) }
+        if let decoded = Data(base64Encoded: padded) { return decoded }
+        return Data(base64Encoded: Data(stripped.prefix(stripped.count - remainder))) ?? Data()
     }
 
     private static func decodeQuotedPrintable(_ data: Data) -> Data {
@@ -327,17 +504,12 @@ enum EmailParser {
 
     // MARK: - Charset decoding
 
+    /// Maps an IANA charset name to a String.Encoding via CoreFoundation; unknown names fall back to UTF-8.
     private static func resolveEncoding(_ charset: String?) -> String.Encoding {
-        switch (charset ?? "utf-8").lowercased() {
-        case "iso-8859-1", "latin1":
-            return .isoLatin1
-        case "windows-1252", "cp1252":
-            return .windowsCP1252
-        case "us-ascii", "ascii":
-            return .ascii
-        default:
-            return .utf8
-        }
+        guard let name = charset?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return .utf8 }
+        let cfEncoding = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+        guard cfEncoding != kCFStringEncodingInvalidId else { return .utf8 }
+        return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEncoding))
     }
 
     /// Decodes raw body bytes with the declared charset; never throws, falls back to lossy Latin-1.
@@ -385,8 +557,7 @@ enum EmailParser {
         let stringEncoding = resolveEncoding(charset)
         let data: Data
         if encodingFlag == "B" {
-            guard let decoded = Data(base64Encoded: text, options: .ignoreUnknownCharacters) else { return text }
-            data = decoded
+            data = decodeBase64Leniently(Data(text.utf8))
         } else { // "Q"
             let chars = [UInt8](text.utf8)
             var bytes = [UInt8]()
@@ -419,7 +590,8 @@ enum EmailParser {
         }
         value = value.trimmingCharacters(in: .whitespaces)
 
-        for format in ["EEE, dd MMM yyyy HH:mm:ss Z", "dd MMM yyyy HH:mm:ss Z"] {
+        for format in ["EEE, d MMM yyyy HH:mm:ss Z", "d MMM yyyy HH:mm:ss Z",
+                       "EEE, d MMM yyyy HH:mm Z", "d MMM yyyy HH:mm Z"] {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = format
