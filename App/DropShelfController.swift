@@ -135,7 +135,7 @@ private struct ShelfContentView: View {
     }
 
     private var idleTone: DKTextTone {
-        highlight.isTargeted ? .custom(DesignTokens.Palette.accentTextOnDark) : .primary
+        highlight.isTargeted ? .custom(DesignTokens.Palette.textAccentDisplay) : .primary
     }
 
     private var idleContent: some View {
