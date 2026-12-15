@@ -40,8 +40,18 @@ package (`~/Developer/apps/design-kit`, pinned in `project.yml`); this file name
 
 ## DesignKit adoption
 
-Pinned at 0.19.0 (first adoption, so every release up to it was checked).
+Pinned at 0.28.0 (first adoption at 0.19.0, so every release up to it was checked; 0.20.0 to 0.28.0 checked on 2026-12-15).
 
+- 0.28.0 `surfacePanelCard`, `fontWeightBody`, light-mode surface change: not adopted, no `DKAppPanel` and no
+  cards; `textTertiary` stays above 4.5:1 on the changed light surface. The app uses no `surfaceMuted` itself.
+- 0.27.0 `DKCalendarField`, `DKCalendarRangeField`, `DKTimeField`: not applicable, no date or time input.
+- 0.26.0 `.dkZoomSource`, `.dkZoomDestination`, `.dkSelectionIndicator`: not applicable, no card-to-detail push
+  (the zoom is a no-op on macOS anyway) and no custom navigation items.
+- 0.24.0 to 0.25.2 `DKAppShell`, `DKShellPalette`: not adopted, a menubar app with a popover, settings window and
+  drop panel has no main window with a sidebar; a larger migration is not planned.
+- 0.20.0 to 0.23.1 `.dkCheckbox`, `DKSlider`, `DKMetricTileGroup`, `.dkRowShare`, `.dkDestructive`, `.dkIcon`:
+  not applicable, no checkboxes, sliders, tiles, share rows or icon-only buttons. Token renames: the drop highlight
+  moved from `accentTextOnDark` to `textAccentDisplay`.
 - 0.19.0 vertical `TextField` with `dkSubmitOnReturn`: not applicable, the only field (filename template) is a
   fixed-form, single-line field with no submit action.
 - 0.18.x hyphenation, `DKBalancedHeading` joints: not applicable, no wrapping German headings; `Text.dk(_:)`
