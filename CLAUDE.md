@@ -9,28 +9,15 @@ in `project.yml`; no other dependencies. Pointing the package at a local
 
 Design intent, layout names and deviations: `DESIGN.md`.
 
-## Architecture
+## Architecture rules
 
-| File | Responsibility |
-|---|---|
-| `App/MailToPDFApp.swift` | `NSApplicationDelegate` bootstrap (`static func main()`), not a SwiftUI `App`/`Scene`. No Dock icon (`LSUIElement`), so nothing to host a window-based scene. |
-| `App/StatusItemController.swift` | Owns the `NSStatusItem`, its `DropTargetView` drop target, the popover (hosts `ContentView`), the right-click menu (Einstellungen, Beenden), the settings window, the icon success/failure feedback, and the `DropShelfController`. |
-| `App/DropShelfController.swift` | Fixed drop zone during a relevant system-wide drag (Mail message or `.eml`): grown out of the notch at top center on notch screens, a pill below the menu bar otherwise; does not follow the cursor. Shows only idle/converting, hides on any other state; results and errors come from the status item icon and the popover. Holds `NotchGeometry`. |
-| `App/SettingsView.swift` | Settings window (grouped `Form`): general toggles, output folder, filename template with live preview, merge/save-all-attachments toggles, above a minimal about/credit block (app icon, version, author, link to rafaelalex.de). |
-| `App/LoginItemManager.swift` | Wraps `SMAppService.mainApp` for the launch-at-login toggle; reads `.status` back after register/unregister rather than assuming success. |
-| `App/ContentView.swift` | Drop zone UI, state-driven (idle/converting/saving/done/failed/cancelled). Takes its `ConvertModel` plus `onOpenSettings`/`onQuit` closures (gear menu) via `init`, does not own the model. |
-| `App/MailDropView.swift` | `NSViewRepresentable` wrapping `DropTargetView`, used inside `ContentView`'s popover drop zone; `DropTargetView` itself is also attached directly as a status-item-button subview by `StatusItemController`. Drag target: Mail selection (via `MailSelection`), file promises, Finder `.eml`. |
-| `App/MailSelection.swift` | Exports the messages selected in Mail to temp `.eml` files via `NSAppleScript` (`export()`), temp-directory helper ("MailToPDF-<UUID>") and the German error messages. Shared by `DropTargetView` and the Shortcuts action. |
-| `App/ConvertMailIntent.swift` | Shortcuts action "E-Mail als PDF sichern" (`AppIntent` plus `AppShortcutsProvider`): takes `.eml` files or, without input, Mail's selection; runs `ConversionPipeline` with the app settings and returns the PDFs. |
-| `App/EmailParser.swift` | Pure MIME parser (no AppKit). Headers, multipart, nested message/rfc822, RFC 2047/2231, charsets, transfer encodings, PDF extraction (validated by `%PDF-` magic), inline `cid:` parts. Unit-tested. |
-| `App/PDFRenderer.swift` | Offscreen `WKWebView` + `NSPrintOperation` pagination to A4 PDF, `createPDF` fallback. Remote content is blocked by default (content rule list + CSP meta, non-persistent data store, navigation limited to the initial load); the "Externe Bilder laden" setting (`loadRemoteContent`) lifts the block. |
-| `App/InvoiceExtractor.swift` | Merchant/amount guess for smarter filenames: on-device FoundationModels when available, regex fallback otherwise. |
-| `App/ConvertModel.swift` | Queue and UI state; drives `ConversionPipeline`: render -> default folder (direct save) or preview + centered save panel (`runModal`) -> save. Sets `lastSavedURL` before `.done`. |
-| `App/ConversionPipeline.swift` | UI-free core: parse -> render + invoice extraction -> optional merge -> metadata (`render`), then staged PDF replace + quarantined attachment writes (`save`). Owns the `PDFRenderer`. |
-| `App/FilenameTemplate.swift` | Pure filename template renderer ({Datum} {Händler} {Betrag} {Betreff} {Absender}), also used for the Settings preview. |
-| `App/PDFOutput.swift` | `PDFOutput` (merge attachment PDFs, metadata) and `FileNaming` (collision-free names, quarantined writes). |
-| `App/AppSettings.swift` | UserDefaults keys and typed accessors for folder, template, merge, save-all; `outputFolder` only if existing and writable. |
-| `App/Notifier.swift` | Notification after each save/failure; click or "Im Finder zeigen" reveals the file. Delegate methods are `nonisolated` and hop to the main actor. |
+- The entry point is `AppDelegate` with `static func main()`, not a SwiftUI `App`: the app is menubar-only and has no window to host a `Scene`.
+- `EmailParser` is pure (no AppKit) and unit-tested; `ConversionPipeline` is UI-free and shared by the app and the Shortcuts action.
+- `PDFRenderer` blocks remote content by default (content rule list + CSP meta, non-persistent data store, navigation limited to the initial load); only the "Externe Bilder laden" setting (`loadRemoteContent`) lifts the block.
+- Extracted PDF attachments are validated by the `%PDF-` magic; attachment writes are quarantined, the PDF replace is staged.
+- `ConvertModel` sets `lastSavedURL` before `.done`.
+- `LoginItemManager` reads `SMAppService.mainApp.status` back after register/unregister instead of assuming success.
+- The drop shelf (`DropShelfController`) shows only idle/converting and hides on any other state; results and errors come from the status item icon and the popover. It does not follow the cursor.
 
 ## Key technical decisions
 
