@@ -27,21 +27,26 @@ package (`~/Developer/apps/design-kit`, pinned in `project.yml`); this file name
 
 - **Notch surface is black.** The zone must look like it grows out of the hardware notch, so the notch variant
   fills `.black` and renders its content in the dark scheme; only its open-top outline carries the accent while
-  targeted. Its corner radius and frame come from `NotchGeometry`, not `DKRadius`, because they follow the
+  targeted. The black lives in `NotchSurface.swift`, which the guard allowlist exempts. Its corner radius and frame come from `NotchGeometry`, not `DKRadius`, because they follow the
   hardware.
 - **Settings keep the native grouped `Form`, `Toggle` and `Link`.** `platform-macos.md` maps switch and settings
   window to the native controls, and `DKSettingsGroup` is for surfaces with no native control. Buttons and the
   filename field are DK styled.
 - **State icons stay SF Symbols.** They need `symbolEffect` (pulse, bounce, replace); the kit icon set has no
-  matching glyphs and no 54 pt size.
+  matching glyphs and no 54 pt size. They live in `StateIcon.swift`, which the guard allowlist exempts.
 - **Dashed drop border.** The dash pattern and 2 pt line are not tokens; it signals a drop target.
-- **Gear menu is a native borderless `Menu`.**
+- **Gear menu is a native `Menu` with a plain button style.** The borderless menu style draws the kit gear at the
+  asset's native 24 pt.
 - **Page preview has a hairline instead of a shadow** (no macOS shadow token).
 
 ## DesignKit adoption
 
-Pinned at 0.28.0 (first adoption at 0.19.0, so every release up to it was checked; 0.20.0 to 0.28.0 checked on 2026-12-15).
+Pinned at 0.30.0 (first adoption at 0.19.0, so every release up to it was checked; 0.20.0 to 0.28.0 checked on 2026-12-15;
+0.29.0 and 0.30.0 on 2026-12-30).
 
+- 0.30.0 guard with R9 to R12: adopted (`scripts/guard.sh`, run by `scripts/verify-local.sh`); gear menu uses
+  `DKIcon`. `DKKicker`, `DKSegmentedControl`, `DKToastItem` changes: not applicable, none used.
+- 0.29.0 watchOS, `dkFieldTypography`: not applicable, macOS only and the only field is styled by `dkField`.
 - 0.28.0 `surfacePanelCard`, `fontWeightBody`, light-mode surface change: not adopted, no `DKAppPanel` and no
   cards; `textTertiary` stays above 4.5:1 on the changed light surface. The app uses no `surfaceMuted` itself.
 - 0.27.0 `DKCalendarField`, `DKCalendarRangeField`, `DKTimeField`: not applicable, no date or time input.

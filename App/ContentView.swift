@@ -76,12 +76,16 @@ struct ContentView: View {
             Button("Einstellungen…", action: onOpenSettings)
             Button("Beenden", action: onQuit)
         } label: {
-            Image(systemName: "gearshape")
+            DKIcon(kit: .gear, size: .sm)
+                .padding(DKSpacing.item)
+                .contentShape(.rect)
         }
-        .menuStyle(.borderlessButton)
+        // Not `.borderlessButton`: AppKit draws that label at the asset's native 24 pt and ignores the icon size.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .padding(DKSpacing.block + DKSpacing.dense)
+        .padding(DKSpacing.block + DKSpacing.dense - DKSpacing.item)
         .accessibilityLabel("Optionen")
     }
 
@@ -107,7 +111,7 @@ struct ContentView: View {
 
     private var defaultStateContent: some View {
         VStack(spacing: DKSpacing.dense) {
-            icon
+            StateIcon(state: model.state, isTargeted: isTargeted)
                 .font(DKTypography.display.font(size: Self.iconSize, in: environment))
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .accessibilityHidden(true)
@@ -155,43 +159,6 @@ struct ContentView: View {
     }
 
     private static let iconSize: CGFloat = 54
-
-    @ViewBuilder
-    private var icon: some View {
-        switch model.state {
-        case .idle:
-            Image(systemName: "envelope.arrow.triangle.branch")
-                .foregroundStyle(isTargeted ? DesignTokens.Palette.accent : DesignTokens.Palette.textTertiary)
-                .scaleEffect(isTargeted && !reduceMotion ? 1.08 : 1)
-        case .saving:
-            Image(systemName: "envelope.open")
-                .foregroundStyle(DesignTokens.Palette.textPrimary)
-        case .converting:
-            if let display = model.state.display {
-                Image(systemName: display.symbol)
-                    .foregroundStyle(DesignTokens.Palette.textPrimary)
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-            }
-        case .done:
-            if let display = model.state.display {
-                if reduceMotion {
-                    Image(systemName: display.symbol).foregroundStyle(DesignTokens.Palette.semanticAvailableText)
-                } else {
-                    Image(systemName: display.symbol)
-                        .foregroundStyle(DesignTokens.Palette.semanticAvailableText)
-                        .symbolEffect(.bounce, options: .nonRepeating, value: model.state)
-                }
-            }
-        case .failed:
-            if let display = model.state.display {
-                Image(systemName: display.symbol).foregroundStyle(DesignTokens.Palette.semanticDangerText)
-            }
-        case .cancelled:
-            if let display = model.state.display {
-                Image(systemName: display.symbol).foregroundStyle(DesignTokens.Palette.textTertiary)
-            }
-        }
-    }
 
     private var title: String {
         switch model.state {
