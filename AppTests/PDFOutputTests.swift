@@ -3,8 +3,6 @@ import Foundation
 import PDFKit
 @testable import MailToPDF
 
-// Oracle-mode tests written from the contract before PDFOutput and FileNaming exist.
-
 // MARK: - Helpers
 
 /// A PDF whose pages all have the given width, so merged page order can be read back from the bounds.

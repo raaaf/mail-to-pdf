@@ -1,7 +1,7 @@
 import Foundation
 
 /// A mail rendered to a temporary PDF, ready to be saved. Free of any UI state so the pipeline can
-/// later be driven by something other than the popover (e.g. a Shortcuts action).
+/// be driven by something other than the popover (e.g. a Shortcuts action).
 struct RenderedMail: Sendable {
     var message: EmailMessage
     /// Temporary PDF; moved into place by `save`, removed by `discard` otherwise.

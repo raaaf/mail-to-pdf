@@ -1,7 +1,6 @@
 import AppKit
 import Observation
 import PDFKit
-import SwiftUI
 import UniformTypeIdentifiers
 import os
 
@@ -60,8 +59,6 @@ final class ConvertModel {
     var state: State = .idle
     /// Called once per processed mail, right where `state` becomes `.done` / `.failed`.
     var onOutcome: (@MainActor (Outcome) -> Void)?
-    /// The file written by the most recent successful save; set right before `state` becomes `.done`.
-    private(set) var lastSavedURL: URL?
 
     private let pipeline = ConversionPipeline()
     private let logger = Logger(subsystem: "de.rafaelalex.MailToPDF", category: "convert")
@@ -225,7 +222,6 @@ final class ConvertModel {
             }
 
             let saved = try pipeline.save(mail, to: destination)
-            lastSavedURL = saved.url
             if let problem = saved.problemMessage {
                 state = .failed(problem)
                 onOutcome?(.saved(saved.url, problem: problem))
@@ -266,7 +262,7 @@ final class ConvertModel {
     }
 
     /// Renders a small page-1 thumbnail plus the total page count, for the "saving" preview card
-    /// shown in the popover/shelf. Returns nil if the PDF can't be opened; the pipeline still
+    /// shown in the popover. Returns nil if the PDF can't be opened; the pipeline still
     /// proceeds straight to the save panel in that case.
     /// Does synchronous disk I/O, so it's `nonisolated` and meant to be called off the main actor
     /// (e.g. via `Task.detached`); the thumbnail comes back as `Data` rather than `NSImage`, which
@@ -278,20 +274,9 @@ final class ConvertModel {
         return (thumbnailData, document.pageCount)
     }
 
-    /// Shared "Seite 1 von N" caption used by the in-window preview card, with the singular
-    /// special case for a 1-page document.
+    /// Shared "Seite 1 von N" caption used by the in-window preview card.
     static func pageCountLabel(_ pages: Int) -> String {
-        pages == 1 ? "Seite 1 von 1" : "Seite 1 von \(pages)"
-    }
-
-    /// Shared "slide out of the envelope" insertion transition for the preview card, used by both
-    /// ContentView's in-popover preview and DropShelfController's shelf preview.
-    static func previewTransition(reduceMotion: Bool) -> AnyTransition {
-        guard !reduceMotion else { return .identity }
-        return .asymmetric(
-            insertion: .move(edge: .bottom).combined(with: .scale(scale: 0.85)).combined(with: .opacity),
-            removal: .opacity
-        )
+        "Seite 1 von \(pages)"
     }
 
     /// Shows the save panel as a plain modal, centered on screen. The app is menubar-only, so
@@ -300,17 +285,5 @@ final class ConvertModel {
     private func presentSavePanel(_ panel: NSSavePanel) -> NSApplication.ModalResponse {
         NSApp.activate(ignoringOtherApps: true)
         return panel.runModal()
-    }
-
-    /// Renders the filename template for `message`; the default template gives
-    /// "<date> <merchant> <amount>.pdf" with the subject standing in for a missing amount.
-    func suggestedFilename(
-        for message: EmailMessage,
-        invoice: InvoiceInfo = InvoiceInfo(merchant: nil, amount: nil),
-        template: String = FilenameTemplate.defaultTemplate
-    ) -> String {
-        FilenameTemplate.render(template, values: FilenameValues(
-            date: message.date, merchant: invoice.merchant, amount: invoice.amount,
-            subject: message.subject, sender: message.from))
     }
 }

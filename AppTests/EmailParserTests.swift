@@ -14,8 +14,6 @@ private func fixtureData(_ name: String) throws -> Data {
     return try Data(contentsOf: url)
 }
 
-/// Covers header/body splitting, RFC 2047 decoding, multipart recursion, quoted-printable and
-/// base64 transfer decoding, and charset conversion in EmailParser. Run via `xcodebuild test`.
 @Suite("EmailParser")
 struct EmailParserTests {
 

@@ -15,7 +15,6 @@ Design intent, layout names and deviations: `DESIGN.md`.
 - `EmailParser` is pure (no AppKit) and unit-tested; `ConversionPipeline` is UI-free and shared by the app and the Shortcuts action.
 - `PDFRenderer` blocks remote content by default (content rule list + CSP meta, non-persistent data store, navigation limited to the initial load); only the "Externe Bilder laden" setting (`loadRemoteContent`) lifts the block.
 - Extracted PDF attachments are validated by the `%PDF-` magic; attachment writes are quarantined, the PDF replace is staged.
-- `ConvertModel` sets `lastSavedURL` before `.done`.
 - `LoginItemManager` reads `SMAppService.mainApp.status` back after register/unregister instead of assuming success.
 - The drop shelf (`DropShelfController`) shows only idle/converting and hides on any other state; results and errors come from the status item icon and the popover. It does not follow the cursor.
 

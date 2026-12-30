@@ -31,7 +31,7 @@ enum MailSelection {
         let destinationDir = makeTempDirectory()
         var urls: [URL] = []
         for (index, source) in sources.enumerated() {
-            let data = source.data(using: .utf8) ?? source.data(using: .isoLatin1) ?? Data()
+            let data = Data(source.utf8)
             let url = destinationDir.appendingPathComponent("message-\(index + 1).eml")
             if (try? data.write(to: url)) != nil {
                 urls.append(url)

@@ -31,7 +31,6 @@ struct PDFAttachment: Sendable {
 /// A non-PDF file attached to the message.
 struct MailAttachment: Sendable {
     var filename: String
-    var mimeType: String
     var data: Data
 }
 
@@ -39,7 +38,7 @@ enum EmailParserError: Error {
     case invalidData
 }
 
-/// Filename sanitization shared by attachment names (EmailParser) and suggested PDF names (ConvertModel).
+/// Filename sanitization shared by attachment names (EmailParser) and suggested PDF names.
 enum FilenameSanitizer {
     /// Caps a filename to `maxBytes` of UTF-8, shortening the stem at a Character boundary and
     /// keeping the extension. Names within the limit are returned unchanged.
@@ -145,7 +144,7 @@ enum EmailParser {
                 var name = FilenameSanitizer.sanitize(emlName ?? "", fallback: "Nachricht.eml")
                 if !name.lowercased().hasSuffix(".eml") { name += ".eml" }
                 result.otherAttachments.append(MailAttachment(
-                    filename: name, mimeType: contentType.type, data: inner))
+                    filename: name, data: inner))
             }
             walk(partData: inner, into: &result, depth: depth + 1, nested: true)
             return
@@ -176,7 +175,6 @@ enum EmailParser {
         if !isSignature, !isInline, !isTextBody, isAttachmentDisposition || filename != nil {
             result.otherAttachments.append(MailAttachment(
                 filename: FilenameSanitizer.sanitize(filename ?? "", fallback: "Anhang"),
-                mimeType: contentType.type,
                 data: data))
         }
 

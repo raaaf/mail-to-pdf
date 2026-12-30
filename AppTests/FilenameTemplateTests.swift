@@ -2,8 +2,6 @@ import Testing
 import Foundation
 @testable import MailToPDF
 
-// Oracle-mode tests written from the contract before FilenameTemplate exists.
-
 /// 2026-11-03 at noon UTC: the same calendar day in every realistic local time zone.
 private let nov3: Date = {
     var calendar = Calendar(identifier: .gregorian)

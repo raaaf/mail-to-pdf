@@ -4,8 +4,8 @@ import SwiftUI
 import UserNotifications
 
 /// Owns the menubar status item, which is itself a drop target for Mail messages and `.eml`
-/// files (reusing `DropTargetView` exactly as the old in-window overlay did), plus the popover
-/// that hosts the existing `ContentView` drop zone.
+/// files (reusing `DropTargetView`), plus the popover
+/// that hosts the `ContentView` drop zone.
 @MainActor
 final class StatusItemController {
     private static let idleSymbol = "envelope.arrow.triangle.branch"
