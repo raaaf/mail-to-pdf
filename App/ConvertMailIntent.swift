@@ -20,7 +20,7 @@ struct ConvertMailToPDFIntent: AppIntent {
     var files: [IntentFile]?
 
     @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
+    func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> & ProvidesDialog {
         let inputs = try await collectInputs()
         defer { Self.removeTempInputs(inputs) }
 
@@ -30,7 +30,9 @@ struct ConvertMailToPDFIntent: AppIntent {
         try? FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)
 
         let pipeline = ConversionPipeline()
-        var pdfs: [IntentFile] = []
+        var results: [IntentFile] = []
+        var problems: [String] = []
+        var failed: [String] = []
         for input in inputs {
             do {
                 let rendered = try await pipeline.render(input)
@@ -38,15 +40,24 @@ struct ConvertMailToPDFIntent: AppIntent {
                 let name = await rendered.suggestedFilename()
                 let destination = FileNaming.uniqueURL(for: name, in: outputFolder)
                 let saved = try pipeline.save(rendered, to: destination)
-                pdfs.append(IntentFile(fileURL: saved.url))
+                results += ([saved.url] + saved.attachments).map { IntentFile(fileURL: $0) }
+                if let problem = saved.problemMessage { problems.append(problem) }
             } catch {
-                continue
+                let subject = (try? EmailParser.parse(fileURL: input))?.subject ?? ""
+                failed.append(subject.isEmpty ? input.lastPathComponent : subject)
             }
         }
-        guard !pdfs.isEmpty else {
+        guard !results.isEmpty else {
             throw IntentError("Keine der E-Mails konnte umgewandelt werden.")
         }
-        return .result(value: pdfs)
+        let dialog = Self.dialog(savedFiles: results.count, problems: problems, failed: failed)
+        return .result(value: results, dialog: "\(dialog)")
+    }
+
+    static func dialog(savedFiles: Int, problems: [String], failed: [String]) -> String {
+        let summary = savedFiles == 1 ? "1 Datei gesichert." : "\(savedFiles) Dateien gesichert."
+        let missing = failed.isEmpty ? [] : ["Nicht umgewandelt: " + failed.map { "„\($0)“" }.joined(separator: ", ") + "."]
+        return ([summary] + problems + missing).joined(separator: " ")
     }
 
     /// Writes the given files to a temp directory, or exports Mail's selection when there are none.

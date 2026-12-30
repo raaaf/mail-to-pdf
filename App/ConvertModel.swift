@@ -126,12 +126,19 @@ final class ConvertModel {
     /// Queues drops that arrive while a conversion is already in flight instead of
     /// running them concurrently against the shared renderer.
     func handle(_ urls: [URL]) {
-        isReceivingPlaceholder = false
         if discardNextDrop {
+            isReceivingPlaceholder = false
             discardNextDrop = false
             urls.forEach(cleanUpIfMailDrop)
             return
         }
+        handleChosen(urls)
+    }
+
+    /// Files picked in the open panel. Unlike `handle(_:)` this is never the late delivery of a
+    /// cancelled drop, so it leaves `discardNextDrop` armed for that delivery.
+    func handleChosen(_ urls: [URL]) {
+        isReceivingPlaceholder = false
         pendingURLs.append(contentsOf: urls)
         startProcessing()
     }
@@ -197,12 +204,23 @@ final class ConvertModel {
                 return
             }
 
+            // May wait seconds for the invoice extraction; cancelling this task cancels it too.
+            let name = await mail.suggestedFilename()
+            guard !Task.isCancelled else {
+                cancelProcessing(url)
+                return
+            }
+
             let destination: URL
             if let folder = AppSettings.outputFolder {
-                destination = FileNaming.uniqueURL(for: await mail.suggestedFilename(), in: folder)
+                destination = FileNaming.uniqueURL(for: name, in: folder)
             } else {
                 let preview = await Task.detached { Self.makePreview(url: mail.pdfURL) }.value
                     .flatMap { result in NSImage(data: result.thumbnailData).map { ($0, result.pages) } }
+                guard !Task.isCancelled else {
+                    cancelProcessing(url)
+                    return
+                }
                 if let preview {
                     state = .saving(preview: preview.0, pages: preview.1)
                     // Lets already-enqueued MainActor observers (the drop shelf's hide-on-.saving
@@ -213,7 +231,7 @@ final class ConvertModel {
                 }
                 let panel = NSSavePanel()
                 panel.allowedContentTypes = [.pdf]
-                panel.nameFieldStringValue = await mail.suggestedFilename()
+                panel.nameFieldStringValue = name
                 guard presentSavePanel(panel) == .OK, let chosen = panel.url else {
                     cancelProcessing(url)
                     return

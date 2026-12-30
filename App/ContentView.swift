@@ -30,7 +30,7 @@ struct ContentView: View {
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [UTType(filenameExtension: "eml")!, .emailMessage]
         if panel.runModal() == .OK {
-            model.handle(panel.urls)
+            model.handleChosen(panel.urls)
         }
     }
 

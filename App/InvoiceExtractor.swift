@@ -205,14 +205,21 @@ enum InvoiceExtractor {
 
     /// Finds every `<amount> <EUR|€>` / `<EUR|€> <amount>` occurrence and returns the largest one,
     /// formatted as "N,NN EUR" (largest = gross total heuristic: subtotal/tax lines are smaller).
+    /// An amount is grouped in blocks of exactly three digits or not grouped at all, with an optional
+    /// two-digit decimal part, and is not a slice of a longer number or date ("01.01.2026 EUR").
+    /// A unit price (currency followed by "/" or "pro") is never an amount.
     private static func largestAmount(in text: String) -> String? {
-        let pattern = #"€\s?(\d[\d.,]*\d)|EUR\s?(\d[\d.,]*\d)|(\d[\d.,]*\d)\s?€|(\d[\d.,]*\d)\s?EUR"#
+        let number = #"(?<!\d[.,/-])(?<!\d)"#
+            + #"([1-9]\d{0,2}(?:\.\d{3})+(?:,\d{2})?|[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{2})?|\d+(?:[.,]\d{2})?)"#
+            + #"(?!\d|[.,/-]\d)"#
+        let notPerUnit = #"(?!\s*(?:/|pro\b))"#
+        let pattern = #"(?:€|EUR)\s?"# + number + notPerUnit + "|" + number + #"\s?(?:€|EUR)"# + notPerUnit
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         let nsText = text as NSString
 
         var best: Double?
         for match in regex.matches(in: text, range: NSRange(location: 0, length: nsText.length)) {
-            for group in 1...4 {
+            for group in 1...2 {
                 let range = match.range(at: group)
                 guard range.location != NSNotFound, let value = parseAmount(nsText.substring(with: range)) else { continue }
                 if best == nil || value > best! { best = value }
@@ -223,15 +230,19 @@ enum InvoiceExtractor {
         return normalizedAmountString(best, currency: "EUR")
     }
 
-    /// Parses a number that may use German grouping (`1.234,56`), a bare decimal comma (`12,34`),
-    /// or a bare decimal point (`12.34`), returning its value regardless of which style was used.
+    /// Parses German (`1.234,56`) and English (`1,234.56`) notation. The last `.` or `,` is the
+    /// decimal separator unless exactly three digits follow it: amounts have at most two decimals,
+    /// so `1.234` is one thousand two hundred thirty-four. After a leading `0` it is always decimal.
     private static func parseAmount(_ raw: String) -> Double? {
-        var normalized = raw.trimmingCharacters(in: .whitespaces)
-        if normalized.contains(",") {
-            normalized = normalized.replacingOccurrences(of: ".", with: "")
-            normalized = normalized.replacingOccurrences(of: ",", with: ".")
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        var integer = Substring(trimmed)
+        var fraction: Substring = ""
+        if let separator = trimmed.lastIndex(where: { $0 == "." || $0 == "," }),
+           trimmed[trimmed.index(after: separator)...].count != 3 || trimmed[..<separator] == "0" {
+            integer = trimmed[..<separator]
+            fraction = trimmed[trimmed.index(after: separator)...]
         }
-        return Double(normalized)
+        return Double(integer.filter { $0 != "." && $0 != "," } + "." + fraction)
     }
 
     private static func normalizedAmountString(_ value: Double, currency: String) -> String {
