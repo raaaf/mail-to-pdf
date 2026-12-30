@@ -36,7 +36,7 @@ entirely in the menubar.
   popover and as a notification ("Im Finder zeigen").
 - **Shortcuts action** "E-Mail als PDF sichern": takes `.eml` files as input
   or, without input, converts the messages selected in Mail, and returns the
-  PDFs.
+  PDFs and the saved attachment files.
   Privacy note: drag detection only inspects drag types system-wide, and file
   URLs are read only for file drags to check for a `.eml` extension; nothing
   is logged or transmitted.

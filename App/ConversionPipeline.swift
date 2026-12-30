@@ -13,9 +13,14 @@ struct RenderedMail: Sendable {
     /// Non-PDF attachments to write (empty unless "Alle Anhänge sichern" is on).
     var otherAttachments: [MailAttachment]
 
-    /// Awaits the invoice extraction and renders the filename template with it.
+    /// Awaits the invoice extraction and renders the filename template with it. Cancelling the caller
+    /// cancels the extraction, so "Abbrechen" does not wait for the model.
     func suggestedFilename() async -> String {
-        let invoice = await invoiceTask.value
+        let invoice = await withTaskCancellationHandler {
+            await invoiceTask.value
+        } onCancel: {
+            invoiceTask.cancel()
+        }
         return FilenameTemplate.render(AppSettings.filenameTemplate, values: FilenameValues(
             date: message.date, merchant: invoice.merchant, amount: invoice.amount,
             subject: message.subject, sender: message.from))
@@ -33,6 +38,8 @@ struct SavedMail: Sendable {
     var skipped: Int
     /// Attachments that could not be written.
     var failedWrites: Int
+    /// Attachment files written next to the PDF.
+    var attachments: [URL] = []
 
     /// German summary of attachments that were dropped as corrupt or failed to write; nil when all went fine.
     var problemMessage: String? {
@@ -115,17 +122,20 @@ final class ConversionPipeline {
         let files = rendered.pdfAttachments.map { ($0.filename, $0.data) }
             + rendered.otherAttachments.map { ($0.filename, $0.data) }
         var failed = 0
+        var written: [URL] = []
         for (filename, data) in files {
             // 250 bytes leaves room for the " 2" dedupe suffix below the 255-byte filename limit.
             let name = FilenameSanitizer.cappedFilename(
                 "\(baseName) – \(FilenameSanitizer.sanitize(filename))", maxBytes: 250)
             do {
-                try FileNaming.writeQuarantined(data, to: FileNaming.uniqueURL(for: name, in: directory))
+                let url = FileNaming.uniqueURL(for: name, in: directory)
+                try FileNaming.writeQuarantined(data, to: url)
+                written.append(url)
             } catch {
                 failed += 1
             }
         }
-        return SavedMail(url: destination, skipped: rendered.message.skippedAttachmentCount, failedWrites: failed)
+        return SavedMail(url: destination, skipped: rendered.message.skippedAttachmentCount, failedWrites: failed, attachments: written)
     }
 
     /// Moves the rendered PDF into place without ever deleting an existing file first: stages it as a
