@@ -106,7 +106,7 @@ private struct ShelfContentView: View {
         if isNotch {
             let shape = UnevenRoundedRectangle(bottomLeadingRadius: NotchGeometry.cornerRadius,
                                                bottomTrailingRadius: NotchGeometry.cornerRadius)
-            shape.fill(.black)
+            shape.fill(NotchSurface.fill)
             if highlight.isTargeted {
                 OpenTopOutline(radius: NotchGeometry.cornerRadius)
                     .stroke(DesignTokens.Palette.accent, lineWidth: 2)
@@ -140,7 +140,7 @@ private struct ShelfContentView: View {
 
     private var idleContent: some View {
         VStack(spacing: DKSpacing.text) {
-            Image(systemName: "envelope.arrow.triangle.branch")
+            Image.dropPrompt
                 .font(DKTypography.display.font(size: Self.iconSize, in: environment))
                 .foregroundStyle(idleTone.color)
             Text("Hier ablegen")

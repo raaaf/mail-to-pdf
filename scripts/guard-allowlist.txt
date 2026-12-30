@@ -1,0 +1,4 @@
+# Files exempt from scripts/guard.sh: one exact path relative to the source dir, whitespace, then the reason.
+# Empty on purpose: an allowlist that grows means design-kit is missing a component.
+StateIcon.swift SF Symbol state icons: they need symbolEffect, the kit has no matching glyphs and no 54 pt size (DESIGN.md, Deviations).
+NotchSurface.swift Pure black to continue the hardware notch, no palette token has this value (DESIGN.md, Deviations).

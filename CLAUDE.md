@@ -75,6 +75,8 @@ Design intent, layout names and deviations: `DESIGN.md`.
 xcodegen generate
 xcodebuild -project MailToPDF.xcodeproj -scheme MailToPDF build -destination 'platform=macOS'
 xcodebuild -project MailToPDF.xcodeproj -scheme MailToPDF test -destination 'platform=macOS'
+xcodebuild -project MailToPDF.xcodeproj -scheme MailToPDF test -destination 'platform=macOS' -only-testing:MailToPDFTests/EmailParserTests   # one suite
+bash scripts/verify-local.sh   # design-kit guard (pinned checksum), generate, build
 ```
 
 Run `xcodegen generate` after any change to `project.yml` or to files under
