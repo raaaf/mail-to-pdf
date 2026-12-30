@@ -99,8 +99,7 @@ struct SettingsView: View {
             .padding(.bottom, DKSpacing.screenPadding)
         }
         .frame(width: 420)
-        // Escape closes the window; this is the only keyboard close path since LSUIElement apps
-        // show no menu bar to hang a Close item off directly.
+        // Escape closes the window.
         .onExitCommand { NSApp.keyWindow?.close() }
     }
 

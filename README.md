@@ -133,11 +133,6 @@ fallback path.
 
 ## Limitations
 
-- The save location is asked for on every drop; there is no "always save to
-  this folder" setting.
-- Only PDF attachments (by content type or a filename ending in .pdf) are
-  extracted; other attachment types (images, Word documents, etc.) are
-  ignored.
 - No support for `.msg` (Outlook) or other non-MIME email formats.
 
 ## License

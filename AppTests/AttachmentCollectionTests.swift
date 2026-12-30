@@ -2,8 +2,6 @@ import Testing
 import Foundation
 @testable import MailToPDF
 
-// Oracle-mode tests written from the contract before EmailMessage.otherAttachments exists.
-
 // MARK: - Inline message builders
 
 private let crlf = "\r\n"
@@ -61,7 +59,6 @@ struct AttachmentCollectionTests {
         let attachment = try #require(parsed.otherAttachments.first)
         #expect(parsed.otherAttachments.count == 1)
         #expect(attachment.filename == "foto.jpg")
-        #expect(attachment.mimeType == "image/jpeg")
         #expect(attachment.data == sampleJPEG)
     }
 

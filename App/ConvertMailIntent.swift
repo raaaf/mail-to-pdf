@@ -70,7 +70,6 @@ struct ConvertMailToPDFIntent: AppIntent {
     }
 
     private static func removeTempInputs(_ urls: [URL]) {
-        for url in urls { try? FileManager.default.removeItem(at: url) }
         if let directory = urls.first?.deletingLastPathComponent() {
             try? FileManager.default.removeItem(at: directory)
         }

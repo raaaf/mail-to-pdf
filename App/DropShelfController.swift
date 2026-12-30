@@ -237,8 +237,8 @@ final class DropShelfController {
     /// Mouse-up is monitored both locally and globally, so the drop zone always gets a hide check
     /// whether the drop lands inside our own app or elsewhere.
     private func installMonitors() {
-        globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
-            self?.handleDragged(event)
+        globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] _ in
+            self?.handleDragged()
         }
         globalUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
             self?.dragActive = false
@@ -251,7 +251,7 @@ final class DropShelfController {
         }
     }
 
-    private func handleDragged(_ event: NSEvent) {
+    private func handleDragged() {
         let changeCount = dragPasteboard.changeCount
         guard changeCount != lastSeenChangeCount else { return }
         lastSeenChangeCount = changeCount

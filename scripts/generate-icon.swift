@@ -26,8 +26,8 @@ func makeBitmapContext(size: Int) -> CGContext {
     return ctx
 }
 
-/// Applies a soft drop shadow (matching the spec's envelope/badge shadow) to whatever is drawn
-/// while the returned closure's body runs, then restores the graphics state.
+/// Applies a soft drop shadow to whatever is drawn
+/// while the body runs, then restores the graphics state.
 func withDropShadow(_ ctx: CGContext, _ body: () -> Void) {
     ctx.saveGState()
     let shadow = NSShadow()
