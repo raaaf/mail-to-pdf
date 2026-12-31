@@ -4,31 +4,8 @@ import Foundation
 
 // MARK: - Inline message builders
 
-private let crlf = "\r\n"
-
-private let samplePDF = Data("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n".utf8)
 private let sampleJPEG = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01])
 private let sampleZip = Data([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])
-
-private func message(parts: [String]) -> Data {
-    var text = [
-        "From: a@example.de",
-        "Subject: Test",
-        "MIME-Version: 1.0",
-        "Content-Type: multipart/mixed; boundary=\"b1\"",
-        "",
-        "",
-    ].joined(separator: crlf)
-    for part in parts {
-        text += "--b1" + crlf + part + crlf
-    }
-    text += "--b1--" + crlf
-    return Data(text.utf8)
-}
-
-private func textPart(_ body: String = "Hallo") -> String {
-    "Content-Type: text/plain; charset=utf-8" + crlf + crlf + body
-}
 
 /// A base64 part. `headers` are full header lines placed between Content-Type and the encoding header.
 private func binaryPart(contentType: String, headers: [String], data: Data) -> String {
@@ -51,8 +28,8 @@ struct AttachmentCollectionTests {
 
     @Test("[att-image] an attached image is collected with filename, MIME type and decoded bytes")
     func imageAttachmentCollected() throws {
-        let raw = message(parts: [
-            textPart(),
+        let raw = multipart(parts: [
+            textPart("Hallo"),
             attachmentPart(contentType: "image/jpeg", filename: "foto.jpg", data: sampleJPEG),
         ])
         let parsed = try EmailParser.parse(data: raw)
@@ -71,10 +48,11 @@ struct AttachmentCollectionTests {
             "",
             html,
         ].joined(separator: crlf)
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), htmlPart]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), htmlPart]))
         let attachment = try #require(parsed.otherAttachments.first)
         #expect(attachment.filename == "receipt.html")
         #expect(parsed.htmlBody == nil)
+        #expect(parsed.plainBody?.trimmingCharacters(in: .whitespacesAndNewlines) == "Hallo")
     }
 
     @Test("[att-inline-disposition] a Content-ID part with Content-Disposition inline is not an attachment")
@@ -84,7 +62,7 @@ struct AttachmentCollectionTests {
             headers: ["Content-ID: <logo@x>", "Content-Disposition: inline; filename=\"logo.png\""],
             data: sampleJPEG
         )
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), inline]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), inline]))
         #expect(parsed.otherAttachments.isEmpty)
     }
 
@@ -95,35 +73,35 @@ struct AttachmentCollectionTests {
             headers: ["Content-ID: <logo@x>"],
             data: sampleJPEG
         )
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), inline]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), inline]))
         #expect(parsed.otherAttachments.isEmpty)
     }
 
     @Test("[att-smime-pkcs7] application/pkcs7-signature is not an attachment")
     func pkcs7SignatureExcluded() throws {
         let part = attachmentPart(contentType: "application/pkcs7-signature", filename: "smime.p7s")
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), part]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), part]))
         #expect(parsed.otherAttachments.isEmpty)
     }
 
     @Test("[att-smime-x-pkcs7] application/x-pkcs7-signature is not an attachment")
     func xPkcs7SignatureExcluded() throws {
         let part = attachmentPart(contentType: "application/x-pkcs7-signature", filename: "sig.bin")
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), part]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), part]))
         #expect(parsed.otherAttachments.isEmpty)
     }
 
     @Test("[att-smime-p7s-name] a .p7s filename is not an attachment even with a generic MIME type")
     func p7sFilenameExcluded() throws {
         let part = attachmentPart(contentType: "application/octet-stream", filename: "smime.p7s")
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), part]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), part]))
         #expect(parsed.otherAttachments.isEmpty)
     }
 
     @Test("[att-pdf-not-duplicated] a PDF attachment is only in pdfAttachments; the text body is in neither list")
     func pdfNotDuplicated() throws {
-        let part = attachmentPart(contentType: "application/pdf", filename: "rechnung.pdf", data: samplePDF)
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), part]))
+        let part = attachmentPart(contentType: "application/pdf", filename: "rechnung.pdf", data: pdfBytes)
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), part]))
         #expect(parsed.pdfAttachments.count == 1)
         #expect(parsed.otherAttachments.isEmpty)
     }
@@ -131,14 +109,14 @@ struct AttachmentCollectionTests {
     @Test("[att-no-filename] an attachment without any filename is named \"Anhang\"")
     func missingFilenameFallsBack() throws {
         let part = attachmentPart(contentType: "application/zip", filename: nil)
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), part]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), part]))
         #expect(parsed.otherAttachments.first?.filename == "Anhang")
     }
 
     @Test("[att-filename-sanitized] a slash in the attachment filename becomes a hyphen")
     func filenameSanitized() throws {
         let part = attachmentPart(contentType: "application/zip", filename: "a/b.zip")
-        let parsed = try EmailParser.parse(data: message(parts: [textPart(), part]))
+        let parsed = try EmailParser.parse(data: multipart(parts: [textPart("Hallo"), part]))
         #expect(parsed.otherAttachments.first?.filename == "a-b.zip")
     }
 }

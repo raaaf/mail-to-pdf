@@ -4,9 +4,9 @@ import Foundation
 
 // MARK: - Inline message builders
 
-private let crlf = "\r\n"
+let crlf = "\r\n"
 
-private let pdfBytes = Data("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n".utf8)
+let pdfBytes = Data("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n".utf8)
 private let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
 
 /// A complete single-part message with raw (possibly non-UTF-8) body bytes.
@@ -24,7 +24,7 @@ private func singlePart(
 }
 
 /// A multipart message. Each part string carries its own headers, a blank line, and the body.
-private func multipart(
+func multipart(
     subtype: String = "mixed",
     boundary: String = "b1",
     delimiterSuffix: String = "",
@@ -46,7 +46,7 @@ private func multipart(
     return Data(text.utf8)
 }
 
-private func textPart(_ body: String, subtype: String = "plain") -> String {
+func textPart(_ body: String, subtype: String = "plain") -> String {
     "Content-Type: text/\(subtype); charset=utf-8" + crlf + crlf + body
 }
 
@@ -186,20 +186,6 @@ struct EmailParserEdgeCaseTests {
     }
 
     // MARK: Body selection
-
-    @Test("[edge-html-attachment] a text/html attachment is not used as the html body")
-    func htmlAttachmentIsNotBody() throws {
-        let attachment = [
-            "Content-Type: text/html; charset=utf-8",
-            "Content-Disposition: attachment; filename=\"receipt.html\"",
-            "",
-            "<p>receipt</p>",
-        ].joined(separator: crlf)
-        let data = multipart(parts: [textPart("Plain text"), attachment])
-        let message = try EmailParser.parse(data: data)
-        #expect(message.htmlBody == nil)
-        #expect(trimmed(message.plainBody) == "Plain text")
-    }
 
     // MARK: Nested message/rfc822
 

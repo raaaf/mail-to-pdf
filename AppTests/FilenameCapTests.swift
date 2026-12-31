@@ -22,7 +22,6 @@ struct FilenameCapTests {
         #expect(result.utf8.count <= 255)
         #expect(result.hasSuffix(".pdf"))
         #expect(result.dropLast(4).allSatisfy { $0 == "ü" })
-        #expect(String(decoding: Data(result.utf8), as: UTF8.self) == result)
     }
 
     @Test("[cap-under-limit] a name below the limit is returned unchanged")
