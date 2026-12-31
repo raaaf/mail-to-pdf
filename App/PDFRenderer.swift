@@ -257,17 +257,13 @@ final class PDFRenderer: NSObject, WKNavigationDelegate {
             MainActor.assumeIsolated {
                 guard let self, self.currentPrintOperation == operationID else { return }
                 self.printContinuation?(success)
-                self.printContinuation = nil
-                self.currentPrintOperation = nil
             }
         }
     }
 
     private func offscreenWindow() -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.a4Size),
-                               styleMask: [.borderless], backing: .buffered, defer: false)
-        window.setIsVisible(false)
-        return window
+        NSWindow(contentRect: NSRect(origin: .zero, size: Self.a4Size),
+                 styleMask: [.borderless], backing: .buffered, defer: false)
     }
 
     // MARK: - Fallback: direct PDF snapshot

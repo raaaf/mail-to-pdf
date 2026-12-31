@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 struct MailDropView: NSViewRepresentable {
     var onTargeted: (Bool) -> Void
     var onFiles: ([URL]) -> Void
-    var onError: ((String) -> Void)? = nil
-    var onDropStarted: (() -> Void)? = nil
+    var onError: ((String) -> Void)?
+    var onDropStarted: (() -> Void)?
 
     func makeNSView(context: Context) -> DropTargetView {
         let view = DropTargetView()

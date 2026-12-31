@@ -121,14 +121,11 @@ private struct ShelfContentView: View {
     @ViewBuilder
     private var content: some View {
         switch model.state {
-        case .idle:
-            idleContent
-                .transition(reduceMotion ? .identity : .opacity)
         case .converting(let name):
             convertingContent(name: name)
                 .transition(reduceMotion ? .identity : .opacity)
         default:
-            // A drag during the 3 s done/cancelled window still gets the drop prompt, not a blank panel.
+            // Idle, and a drag during the 3 s done/cancelled window: the drop prompt, never a blank panel.
             idleContent
                 .transition(reduceMotion ? .identity : .opacity)
         }
@@ -288,10 +285,10 @@ final class DropShelfController {
     /// processed (converting) is left alone. The same delayed re-check is reused by
     /// `handleModelStateChange` when the model returns to idle on its own, so there is exactly one
     /// hide-scheduling implementation for both triggers.
-    private func scheduleHide(after delay: Double = DropShelfController.hideDelay) {
+    private func scheduleHide() {
         hideTask?.cancel()
         hideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
+            try? await Task.sleep(for: .seconds(Self.hideDelay))
             guard !Task.isCancelled, let self, !self.dragActive else { return }
             guard self.model.state == .idle else { return }
             self.hideShelf(animated: true)

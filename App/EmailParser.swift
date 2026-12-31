@@ -556,25 +556,8 @@ enum EmailParser {
         let data: Data
         if encodingFlag == "B" {
             data = decodeBase64Leniently(Data(text.utf8))
-        } else { // "Q"
-            let chars = [UInt8](text.utf8)
-            var bytes = [UInt8]()
-            bytes.reserveCapacity(chars.count)
-            var i = 0
-            while i < chars.count {
-                let c = chars[i]
-                if c == 0x5F { // '_' -> space
-                    bytes.append(0x20)
-                    i += 1
-                } else if c == 0x3D, i + 2 < chars.count, let hi = hexValue(chars[i + 1]), let lo = hexValue(chars[i + 2]) {
-                    bytes.append(UInt8(hi * 16 + lo))
-                    i += 3
-                } else {
-                    bytes.append(c)
-                    i += 1
-                }
-            }
-            data = Data(bytes)
+        } else { // "Q": quoted-printable where '_' stands for a space
+            data = decodeQuotedPrintable(Data(text.utf8.map { $0 == 0x5F ? 0x20 : $0 }))
         }
         return String(data: data, encoding: stringEncoding) ?? String(data: data, encoding: .isoLatin1) ?? text
     }

@@ -8,22 +8,6 @@ struct InvoiceInfo: Sendable {
     var amount: String?
 }
 
-/// Thread-safe once-flag used to make sure a `CheckedContinuation` is resumed exactly once when
-/// racing two concurrent tasks (see `InvoiceExtractor.withLLMTimeout`).
-private final class ResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var didResume = false
-
-    /// Returns `true` exactly once across all calls; every call after the first returns `false`.
-    func tryResume() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !didResume else { return false }
-        didResume = true
-        return true
-    }
-}
-
 /// On-device extraction schema for Apple Intelligence (macOS 26+ only). Kept at file scope: an
 /// `@Generable` type cannot be declared locally inside a function.
 @Generable
@@ -76,22 +60,16 @@ enum InvoiceExtractor {
         let box = ContinuationBox()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let resumed = ResumeOnce()
-                box.set(continuation: continuation, resumed: resumed)
+                box.set(continuation: continuation)
 
                 let llmTask = Task {
-                    let result = await extractWithLLM(text: text)
-                    if resumed.tryResume() {
-                        continuation.resume(returning: result)
-                    }
+                    box.resume(returning: await extractWithLLM(text: text))
                 }
                 box.set(llmTask: llmTask)
 
                 Task {
                     try? await Task.sleep(for: .seconds(llmTimeoutSeconds))
-                    if resumed.tryResume() {
-                        continuation.resume(returning: nil)
-                    }
+                    box.resume(returning: nil)
                     // Best-effort only: ask the stalled inference to stop. It may keep running in
                     // the background after we've already returned nil here; that's accepted since
                     // the guarantee this function makes is a bounded wall-clock return, not that the
@@ -114,18 +92,16 @@ enum InvoiceExtractor {
     private final class ContinuationBox: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<InvoiceInfo?, Never>?
-        private var resumed: ResumeOnce?
         private var llmTask: Task<Void, Never>?
         private var cancelled = false
 
-        func set(continuation: CheckedContinuation<InvoiceInfo?, Never>, resumed: ResumeOnce) {
+        func set(continuation: CheckedContinuation<InvoiceInfo?, Never>) {
             lock.lock()
             self.continuation = continuation
-            self.resumed = resumed
             let shouldCancelNow = cancelled
             lock.unlock()
             if shouldCancelNow {
-                resumeForCancellation()
+                resume(returning: nil)
             }
         }
 
@@ -140,26 +116,26 @@ enum InvoiceExtractor {
         }
 
         /// Called from `onCancel`. May run before `continuation`/`llmTask` are set; in that case
-        /// it just records the cancellation and `set(continuation:resumed:)`/`set(llmTask:)`
+        /// it just records the cancellation and `set(continuation:)`/`set(llmTask:)`
         /// apply it as soon as those become available.
         func cancel() {
             lock.lock()
             cancelled = true
             lock.unlock()
-            resumeForCancellation()
+            resume(returning: nil)
             lock.lock()
             let task = llmTask
             lock.unlock()
             task?.cancel()
         }
 
-        private func resumeForCancellation() {
+        /// Resumes the continuation exactly once: taking it under the lock makes every later call a no-op.
+        func resume(returning value: InvoiceInfo?) {
             lock.lock()
             let continuation = self.continuation
-            let resumed = self.resumed
+            self.continuation = nil
             lock.unlock()
-            guard let continuation, let resumed, resumed.tryResume() else { return }
-            continuation.resume(returning: nil)
+            continuation?.resume(returning: value)
         }
     }
 
